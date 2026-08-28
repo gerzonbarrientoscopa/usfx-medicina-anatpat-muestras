@@ -1,0 +1,65 @@
+version: '3.8'
+
+services:
+  # MongoDB
+  mongodb:
+    image: mongo:7.0
+    container_name: patologia-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    environment:
+      - MONGO_INITDB_DATABASE=patologia_db
+    networks:
+      - patologia-network
+
+  # Backend (FastAPI)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: patologia-backend
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      - MONGO_URL=mongodb://mongodb:27017
+      - DB_NAME=patologia_db
+      - CORS_ORIGINS=http://localhost:3000,http://localhost:3001
+      - JWT_SECRET_KEY=Gerab
+    depends_on:
+      - mongodb
+    volumes:
+      - ./backend:/app
+    networks:
+      - patologia-network
+
+  # Frontend (React)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: patologia-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    environment:
+      - REACT_APP_BACKEND_URL=http://localhost:8001
+      - WDS_SOCKET_PORT=0
+    depends_on:
+      - backend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    networks:
+      - patologia-network
+
+volumes:
+  mongodb_data:
+    driver: local
+
+networks:
+  patologia-network:
+    driver: bridge

@@ -1,0 +1,133 @@
+{
+  "project_name": "Medical Lab Management System",
+  "design_philosophy": {
+    "theme": "Medical Institutional (Light Mode Only)",
+    "core_values": ["Clinical Precision", "Visual Hygiene", "Efficiency", "Trust"],
+    "aesthetic": "Clean, high-contrast, data-dense but breathable. Avoids generic 'Bootstrap' look by using refined typography and subtle surface hierarchies."
+  },
+  "typography": {
+    "font_family": {
+      "headings": "Manrope, sans-serif",
+      "body": "Lato, sans-serif",
+      "mono": "JetBrains Mono, monospace"
+    },
+    "scale": {
+      "h1": "text-4xl font-bold tracking-tight text-slate-900",
+      "h2": "text-2xl font-semibold tracking-tight text-slate-800",
+      "h3": "text-xl font-medium text-slate-800",
+      "body": "text-sm leading-relaxed text-slate-600",
+      "small": "text-xs font-medium text-slate-500 uppercase tracking-wider"
+    },
+    "imports": [
+      "@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Lato:wght@300;400;700;900&display=swap');"
+    ]
+  },
+  "colors": {
+    "palette": {
+      "primary": {
+        "DEFAULT": "#0284C7",
+        "foreground": "#FFFFFF",
+        "50": "#f0f9ff",
+        "100": "#e0f2fe",
+        "500": "#0ea5e9",
+        "600": "#0284c7",
+        "700": "#0369a1",
+        "900": "#0c4a6e"
+      },
+      "secondary": {
+        "DEFAULT": "#64748B",
+        "foreground": "#F8FAFC"
+      },
+      "background": "#F8FAFC", 
+      "surface": "#FFFFFF",
+      "border": "#E2E8F0",
+      "success": "#10B981",
+      "warning": "#F59E0B",
+      "error": "#EF4444",
+      "text": {
+        "primary": "#0F172A",
+        "secondary": "#475569",
+        "muted": "#94A3B8"
+      }
+    },
+    "usage": {
+      "sidebar": "bg-white border-r border-slate-200",
+      "header": "bg-white/80 backdrop-blur-md border-b border-slate-200",
+      "card": "bg-white border border-slate-200 shadow-sm hover:shadow-md transition-shadow duration-200",
+      "input": "bg-slate-50 border-slate-200 focus:bg-white focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+    }
+  },
+  "component_guidelines": {
+    "Table": {
+      "description": "High-density data tables for medical records.",
+      "implementation": "Use shadcn/ui Table. Wrap in a 'rounded-md border' container. Use 'TableHead' with 'bg-slate-50' for distinct headers. Implement pagination using a footer row.",
+      "style": "text-sm",
+      "features": ["Sticky Header", "Pagination Footer", "Row Hover Effects", "Dense Mode"]
+    },
+    "Card": {
+      "description": "Container for forms and dashboard widgets.",
+      "style": "rounded-xl bg-white border border-slate-200 shadow-sm p-6"
+    },
+    "Button": {
+      "variants": {
+        "default": "bg-primary-600 hover:bg-primary-700 text-white shadow-sm rounded-lg",
+        "outline": "border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg",
+        "ghost": "hover:bg-slate-100 text-slate-600 rounded-lg",
+        "destructive": "bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 rounded-lg"
+      }
+    },
+    "Input": {
+      "style": "h-10 rounded-lg border-slate-200 bg-slate-50 px-3 py-2 text-sm ring-offset-white file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/20 focus-visible:border-primary-500 disabled:cursor-not-allowed disabled:opacity-50 transition-all duration-200"
+    },
+    "Modal": {
+      "description": "For patient registration and quick edits.",
+      "style": "sm:max-w-[600px] rounded-xl border border-slate-100 shadow-2xl"
+    },
+    "StatusBadge": {
+      "styles": {
+        "active": "bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full px-2.5 py-0.5 text-xs font-medium",
+        "inactive": "bg-slate-100 text-slate-600 border border-slate-200 rounded-full px-2.5 py-0.5 text-xs font-medium",
+        "pending": "bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2.5 py-0.5 text-xs font-medium"
+      }
+    }
+  },
+  "layout_patterns": {
+    "dashboard_grid": {
+      "description": "Bento-style grid for dashboard overview.",
+      "classes": "grid grid-cols-1 md:grid-cols-12 gap-6 p-6"
+    },
+    "form_layout": {
+      "description": "Two-column layout for dense medical forms.",
+      "classes": "grid grid-cols-1 md:grid-cols-2 gap-6"
+    },
+    "page_container": {
+      "classes": "flex-1 space-y-4 p-8 pt-6 max-w-7xl mx-auto w-full"
+    }
+  },
+  "visual_enhancements": {
+    "glassmorphism": "Use sparingly. Only on sticky headers or floating action bars. 'bg-white/80 backdrop-blur-md'.",
+    "shadows": "Use layered shadows. 'shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_rgba(0,0,0,0.06)]' for cards.",
+    "borders": "Subtle borders everywhere. 'border border-slate-200'. No floating elements without borders."
+  },
+  "image_strategy": {
+    "use_images": false,
+    "icons": "Lucide React (already installed). Use distinct icons for each medical section (e.g., 'Activity' for Vitals, 'UserPlus' for Registration, 'FileText' for Reports)."
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the 'Light Mode' institutional theme.",
+    "Use 'shadcn/ui' components for all interactive elements.",
+    "Do NOT install @mui/material. Mimic the requested table functionality using Shadcn Table + custom pagination logic.",
+    "Ensure all inputs have clear labels and placeholder text.",
+    "Implement 'data-testid' on all interactive elements for testing.",
+    "For the 'Receptionist' dashboard, use a split view: Search/List on the left (or top), details/actions on the right (or bottom).",
+    "For 'Doctor' views, prioritize maximum screen real estate for the text editors/input fields.",
+    "Use 'sonner' for all success/error notifications (e.g., 'Patient registered successfully')."
+  ],
+  "UNIVERSAL_GUIDELINES": [
+    "No generic centered layouts. Use functional, dense grids.",
+    "High contrast text for readability (Slate 900/700).",
+    "Interactive elements must have clear hover states.",
+    "Use 'gap-4' or 'gap-6' for spacing between form elements.",
+    "All forms must have client-side validation using Zod (already installed)."
+  ]
+}

@@ -1,0 +1,83 @@
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Lato:wght@300;400;700;900&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 210 40% 98%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 200 98% 39%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 215 16% 47%;
+    --secondary-foreground: 210 40% 98%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 16% 47%;
+    --accent: 210 40% 96%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 32% 91%;
+    --input: 214 32% 91%;
+    --ring: 200 98% 39%;
+    --radius: 0.5rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply text-foreground;
+    font-family: 'Lato', sans-serif;
+    background-color: #f8fafc;
+  }
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Manrope', sans-serif;
+  }
+}
+
+@layer utilities {
+  .bg-primary-50 {
+    background-color: #f0f9ff !important;
+  }
+  .bg-primary-600 {
+    background-color: #0284c7 !important;
+  }
+  .bg-primary-700 {
+    background-color: #0369a1 !important;
+  }
+  .text-primary-600 {
+    color: #0284c7 !important;
+  }
+  .text-primary-700 {
+    color: #0369a1 !important;
+  }
+  .border-primary-200 {
+    border-color: #bae6fd !important;
+  }
+  .hover\:bg-primary-50:hover {
+    background-color: #f0f9ff !important;
+  }
+  .hover\:bg-primary-700:hover {
+    background-color: #0369a1 !important;
+  }
+}
+
+@layer components {
+  .bg-white {
+    background-color: #ffffff !important;
+  }
+  .bg-slate-50 {
+    background-color: #f8fafc !important;
+  }
+  .bg-slate-100 {
+    background-color: #f1f5f9 !important;
+  }
+}

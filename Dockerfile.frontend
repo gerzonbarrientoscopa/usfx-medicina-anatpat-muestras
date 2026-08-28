@@ -1,0 +1,32 @@
+# Dockerfile para el Frontend (React)
+FROM node:18-alpine as build
+
+# Establecer directorio de trabajo
+WORKDIR /app
+
+# Copiar package.json y yarn.lock
+COPY frontend/package.json frontend/yarn.lock* ./
+
+# Instalar dependencias
+RUN yarn install --ignore-engines
+
+# Instalar dependencias
+#RUN yarn install --frozen-lockfile
+
+# Copiar el resto del código
+COPY frontend/ .
+
+# Compilar y optimizar la aplicación
+RUN yarn build
+
+#Define la imagen base final del contenedor
+FROM nginx:alpine
+
+#Copia de la construcción build a la carpeta optimizada
+COPY --from=build /app/build /usr/share/nginx/html
+
+# Exponer puerto
+EXPOSE 80
+
+# Levantar nginx
+CMD ["nginx", "-g", "daemon off;"]
