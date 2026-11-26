@@ -31,6 +31,10 @@ dist/
 dist
 
 # Environment files (comprehensive coverage)
+/.replit
+/.replitignore
+/pyproject.toml
+/replit.md
 .env
 .env.*
 !.env.example
