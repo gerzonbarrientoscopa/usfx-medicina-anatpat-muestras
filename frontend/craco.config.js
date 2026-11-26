@@ -61,6 +61,16 @@ let webpackConfig = {
 };
 
 webpackConfig.devServer = (devServerConfig) => {
+  // Permitir la vista previa de Replit y compartir el origen con la API.
+  devServerConfig.host = "0.0.0.0";
+  devServerConfig.allowedHosts = "all";
+  devServerConfig.proxy = {
+    ...devServerConfig.proxy,
+    "/api": {
+      target: "http://127.0.0.1:8000",
+      changeOrigin: true,
+    },
+  };
   // Add health check endpoints if enabled
   if (config.enableHealthCheck && setupHealthEndpoints && healthPluginInstance) {
     const originalSetupMiddlewares = devServerConfig.setupMiddlewares;
