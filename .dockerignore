@@ -21,3 +21,8 @@ frontend/.env.production.local
 README.md
 .vscode
 .idea
+.env
+.env.*
+!.env.example
+attached_assets/
+generated-artifacts/

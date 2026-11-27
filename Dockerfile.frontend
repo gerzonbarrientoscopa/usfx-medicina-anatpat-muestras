@@ -1,32 +1,26 @@
-# Dockerfile para el Frontend (React)
-FROM node:18-alpine as build
+# Compilación y servicio estático del frontend React.
+FROM node:20-alpine AS compilacion
 
-# Establecer directorio de trabajo
 WORKDIR /app
 
-# Copiar package.json y yarn.lock
-COPY frontend/package.json frontend/yarn.lock* ./
+COPY frontend/package.json frontend/yarn.lock ./
+RUN yarn install --frozen-lockfile
 
-# Instalar dependencias
-RUN yarn install --ignore-engines
+COPY frontend/ ./
 
-# Instalar dependencias
-#RUN yarn install --frozen-lockfile
+ARG REACT_APP_BACKEND_URL=http://localhost:8001
+ENV REACT_APP_BACKEND_URL=${REACT_APP_BACKEND_URL}
 
-# Copiar el resto del código
-COPY frontend/ .
-
-# Compilar y optimizar la aplicación
 RUN yarn build
 
-#Define la imagen base final del contenedor
-FROM nginx:alpine
+FROM node:20-alpine AS ejecucion
 
-#Copia de la construcción build a la carpeta optimizada
-COPY --from=build /app/build /usr/share/nginx/html
+WORKDIR /app
+RUN npm install --global serve
 
-# Exponer puerto
-EXPOSE 80
+COPY --from=compilacion /app/build ./build
 
-# Levantar nginx
-CMD ["nginx", "-g", "daemon off;"]
+USER node
+EXPOSE 3000
+
+CMD ["serve", "-s", "build", "-l", "3000"]

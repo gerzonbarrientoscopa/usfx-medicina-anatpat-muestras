@@ -1,21 +1,23 @@
-version: '3.8'
-
 services:
-  # MongoDB
   mongodb:
-    image: mongo:7.0
+    build:
+      context: .
+      dockerfile: Dockerfile.mongo
     container_name: patologia-mongodb
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:${PUERTO_MONGO:-27017}:27017"
     volumes:
       - mongodb_data:/data/db
     environment:
-      - MONGO_INITDB_DATABASE=patologia_db
-    networks:
-      - patologia-network
+      MONGO_INITDB_DATABASE: patologia_db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
-  # Backend (FastAPI)
   backend:
     build:
       context: .
@@ -23,43 +25,52 @@ services:
     container_name: patologia-backend
     restart: unless-stopped
     ports:
-      - "8001:8001"
+      - "${PUERTO_BACKEND_MONGO:-8001}:8000"
     environment:
-      - MONGO_URL=mongodb://mongodb:27017
-      - DB_NAME=patologia_db
-      - CORS_ORIGINS=http://localhost:3000,http://localhost:3001
-      - JWT_SECRET_KEY=Gerab
+      MONGO_URL: mongodb://mongodb:27017
+      DB_NAME: patologia_db
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Define ADMIN_EMAIL en .env}
+      ADMIN_NAME: ${ADMIN_NAME:?Define ADMIN_NAME en .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD en .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     depends_on:
-      - mongodb
-    volumes:
-      - ./backend:/app
-    networks:
-      - patologia-network
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/docs', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
-  # Frontend (React)
   frontend:
     build:
       context: .
       dockerfile: Dockerfile.frontend
+      args:
+        REACT_APP_BACKEND_URL: "http://localhost:${PUERTO_BACKEND_MONGO:-8001}"
     container_name: patologia-frontend
     restart: unless-stopped
     ports:
-      - "3000:80"
-    environment:
-      - REACT_APP_BACKEND_URL=http://localhost:8001
-      - WDS_SOCKET_PORT=0
+      - "${PUERTO_FRONTEND_MONGO:-3000}:3000"
     depends_on:
-      - backend
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-    networks:
-      - patologia-network
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
   mongodb_data:
     driver: local
-
-networks:
-  patologia-network:
-    driver: bridge

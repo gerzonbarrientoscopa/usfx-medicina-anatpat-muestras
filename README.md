@@ -188,6 +188,24 @@ Este script prepara tablas, pero no copia registros existentes desde MongoDB.
    listados paginados usan `pag` y `tam` y responden con `items`, `total`,
    `page`, `size` y `pages`.
 
+### SQL Server externo con Docker
+
+El archivo `docker-compose.sql.yml` inicia solamente el backend y el frontend;
+se conecta al SQL Server que configures en `.env` y nunca inicia ni modifica ese
+servidor. Desde tu computadora:
+
+```powershell
+Copy-Item .env.example .env
+# Completa en .env el host, la autenticación y las credenciales locales.
+docker compose -f docker-compose.sql.yml up --build
+```
+
+Antes, ejecuta `backend/TablasPatologia.sql` manualmente en tu servidor SQL y
+configura en `.env` `PATOLOGIA_SQL_VERSION=2025` con ODBC Driver 18, o
+`PATOLOGIA_SQL_VERSION=2012` con ODBC Driver 17. Para SQL Server 2012, cambia
+también `SQLSERVER_DRIVER` a `ODBC Driver 17 for SQL Server`. La vista previa
+de Replit no usa este Compose ni se conecta al servidor externo.
+
 El acceso institucional SSO queda pendiente de un mecanismo verificable del
 proveedor (firma o token). La referencia adjunta solo comprueba el C.U. y una
 hora reciente; no se habilitará ese flujo sin autenticación real del emisor.
@@ -202,23 +220,23 @@ py -m unittest backend.test_sql_adapter
 ## 🐳 Comandos Docker Útiles
 
 ```bash
-# Iniciar
-docker-compose up -d
+# Preparar variables locales (no subir .env a Git)
+cp .env.example .env
 
-# Ver logs en tiempo real
-docker-compose logs -f backend
+# Iniciar MongoDB, el backend Mongo y el frontend
+docker compose up -d --build
 
-# Reiniciar un servicio
-docker-compose restart backend
+# Iniciar el backend SQL y el frontend contra SQL Server externo
+docker compose -f docker-compose.sql.yml up -d --build
 
-# Reconstruir después de cambios
-docker-compose up -d --build
+# Ver logs del backend activo
+docker compose logs -f backend
 
-# Detener todo
-docker-compose down
+# Detener la variante Mongo
+docker compose down
 
-# Eliminar todo (incluye volúmenes)
-docker-compose down -v
+# Detener la variante SQL externa
+docker compose -f docker-compose.sql.yml down
 ```
 
 ## 🎨 Personalización de Colores

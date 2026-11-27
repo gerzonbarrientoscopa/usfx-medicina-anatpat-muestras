@@ -1,0 +1,62 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend.sql
+      args:
+        VERSION_SQL: ${PATOLOGIA_SQL_VERSION:-2025}
+    container_name: patologia-backend-sql
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PATOLOGIA_BACKEND: sqlserver
+      PATOLOGIA_SQL_VERSION: ${PATOLOGIA_SQL_VERSION:-2025}
+      SQLSERVER_HOST: ${SQLSERVER_HOST:?Define SQLSERVER_HOST en .env}
+      SQLSERVER_DATABASE: ${SQLSERVER_DATABASE:-PatologiaDB}
+      SQLSERVER_DRIVER: ${SQLSERVER_DRIVER:-ODBC Driver 18 for SQL Server}
+      SQLSERVER_USER: ${SQLSERVER_USER:-}
+      SQLSERVER_PASSWORD: ${SQLSERVER_PASSWORD:-}
+      SQLSERVER_TRUSTED_AUTH: ${SQLSERVER_TRUSTED_AUTH:-false}
+      SQLSERVER_CONNECTION_STRING: ${SQLSERVER_CONNECTION_STRING:-}
+      SQLSERVER_TRUST_SERVER_CERTIFICATE: ${SQLSERVER_TRUST_SERVER_CERTIFICATE:-yes}
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Define ADMIN_EMAIL en .env}
+      ADMIN_NAME: ${ADMIN_NAME:?Define ADMIN_NAME en .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD en .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
+    ports:
+      - "${BACKEND_PORT:-8002}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/docs', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-http://localhost:8002}
+    container_name: patologia-frontend-sql
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3001}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
