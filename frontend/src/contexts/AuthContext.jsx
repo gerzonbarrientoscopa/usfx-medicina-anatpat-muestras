@@ -1,9 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiClient } from '@/lib/api';
 
 const AuthContext = createContext(null);
-
-const API_URL = `${process.env.REACT_APP_BACKEND_URL || ''}/api`;
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
@@ -18,46 +16,47 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(localStorage.getItem('token'));
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (token) {
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      fetchUser();
-    } else {
-      setLoading(false);
-    }
-  }, [token]);
+  const logout = useCallback(() => {
+    localStorage.removeItem('token');
+    setToken(null);
+    setUser(null);
+    delete apiClient.defaults.headers.common['Authorization'];
+  }, []);
 
-  const fetchUser = async () => {
+  const fetchUser = useCallback(async () => {
     try {
-      const response = await axios.get(`${API_URL}/auth/me`);
+      const response = await apiClient.get('/auth/me');
       setUser(response.data);
-    } catch (error) {
-      console.error('Error fetching user:', error);
+    } catch {
+      console.error('No se pudo recuperar la sesión.');
       logout();
     } finally {
       setLoading(false);
     }
-  };
+  }, [logout]);
+
+  useEffect(() => {
+    if (token) {
+      apiClient.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+      fetchUser();
+    } else {
+      setLoading(false);
+    }
+  }, [token, fetchUser]);
 
   const login = async (email, password) => {
     try {
-      const response = await axios.post(`${API_URL}/auth/login`, { email, password });
-      const { token: newToken, usuario } = response.data;
+      const response = await apiClient.post('/auth/login', { email, password });
+      const { token: newToken } = response.data;
+      const usuario = response.data.user || response.data.usuario;
       localStorage.setItem('token', newToken);
       setToken(newToken);
       setUser(usuario);
-      axios.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
+      apiClient.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
       return { success: true };
     } catch (error) {
       return { success: false, error: error.response?.data?.detail || 'Error al iniciar sesión' };
     }
-  };
-
-  const logout = () => {
-    localStorage.removeItem('token');
-    setToken(null);
-    setUser(null);
-    delete axios.defaults.headers.common['Authorization'];
   };
 
   return (

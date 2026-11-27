@@ -27,7 +27,7 @@ export const ReporteSeguros = () => {
 
   const fetchCentrosSalud = async () => {
     try {
-      const response = await apiClient.get('/centros-salud');
+      const response = await apiClient.get('/centros-salud?tam=100');
       setCentrosSalud(response.data);
     } catch (error) {
       toast.error('Error al cargar centros de salud');

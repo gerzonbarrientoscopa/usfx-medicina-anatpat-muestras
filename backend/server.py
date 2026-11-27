@@ -5,7 +5,7 @@ import jwt
 import uuid
 from jwt.exceptions import InvalidTokenError
 from dotenv import load_dotenv
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Response, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Response, Query, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict, EmailStr
@@ -21,9 +21,10 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 # ----------------------------- CONFIG -----------------------------
-# MongoDB connection
-MONGO_URL = os.environ["MONGO_URL"]
-DB_NAME = os.environ["DB_NAME"]
+# Selección del almacén: MongoDB por defecto; SQL solo mediante los módulos locales.
+MODO_BASE_DATOS = os.getenv("PATOLOGIA_BACKEND", "mongodb").lower()
+VERSION_SQL = os.getenv("PATOLOGIA_SQL_VERSION")
+DB_NAME = os.getenv("DB_NAME", "patologia_db")
 # JWT Configuration
 JWT_SECRET_KEY = os.environ["JWT_SECRET"]
 JWT_ALGORITHM = "HS256"
@@ -34,8 +35,15 @@ ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
 ADMIN_NAME = os.environ["ADMIN_NAME"]
 
 # ----------------------------- DB -----------------------------
-client = AsyncIOMotorClient(MONGO_URL)
-db = client[os.environ["DB_NAME"]]
+if MODO_BASE_DATOS == "mongodb":
+    MONGO_URL = os.environ["MONGO_URL"]
+    client = AsyncIOMotorClient(MONGO_URL)
+    db = client[DB_NAME]
+else:
+    from backend.sql_adapter import BaseDatosSQL
+
+    db = BaseDatosSQL(VERSION_SQL or "2025")
+    client = db
 
 # ----------------------------- APP -----------------------------
 app = FastAPI()
@@ -50,21 +58,26 @@ class UserPublic(BaseModel):
     id: str
     email: EmailStr
     nombre: str
-    rol: Literal["Administrador", "Recepcionista", "Medico"]
+    rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     created_at: Optional[str] = None
+    cu: Optional[str] = None
 
 
 class UserCreate(BaseModel):
     email: EmailStr
     nombre: str
     password: str = Field(min_length=4)
-    rol: Literal["Administrador", "Recepcionista", "Medico"]
+    rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
+    cu: Optional[str] = Field(default=None, max_length=128)
 
 
 class UserUpdate(BaseModel):
     nombre: Optional[str] = None
-    rol: Optional[Literal["Administrador", "Recepcionista", "Medico"]] = None
+    rol: Optional[
+        Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
+    ] = None
     password: Optional[str] = Field(default=None, min_length=4)
+    cu: Optional[str] = Field(default=None, max_length=128)
 
 
 class LoginRequest(BaseModel):
@@ -279,6 +292,33 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
+def crear_respuesta_paginada(elementos: list, total: int, pag: int, tam: int) -> dict:
+    return {
+        "items": elementos,
+        "total": total,
+        "page": pag,
+        "size": tam,
+        "pages": max(1, (total + tam - 1) // tam),
+    }
+
+
+async def obtener_pagina(
+    coleccion,
+    filtro: dict,
+    proyeccion: Optional[dict],
+    orden: list,
+    pag: int,
+    tam: int,
+) -> dict:
+    total = await coleccion.count_documents(filtro)
+    cursor = coleccion.find(filtro, proyeccion)
+    if orden:
+        cursor = cursor.sort(orden)
+    cursor = cursor.skip((pag - 1) * tam).limit(tam)
+    elementos = await cursor.to_list(tam)
+    return crear_respuesta_paginada(elementos, total, pag, tam)
+
+
 def create_access_token(user_id: str, email: str, rol: str) -> str:
     payload = {
         "sub": user_id,
@@ -371,20 +411,40 @@ async def me(user: dict = Depends(get_current_user)):
 
 
 # ----------------------------- Users CRUD (admin) -----------------------------
-@api.get("/usuarios", response_model=List[UserPublic])
-async def list_users(_: dict = Depends(require_roles("Administrador"))):
-    cursor = db.usuarios.find({}, {"_id": 0, "password_hash": 0}).sort("created_at", -1)
-    return [UserPublic(**u) async for u in cursor]
+@api.get("/usuarios")
+async def list_users(
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(require_roles("Administrador")),
+):
+    pagina = await obtener_pagina(
+        db.usuarios,
+        {},
+        {"_id": 0, "password_hash": 0},
+        [("created_at", -1)],
+        pag,
+        tam,
+    )
+    pagina["items"] = [UserPublic(**usuario) for usuario in pagina["items"]]
+    return pagina
 
 
 @api.get("/usuarios/list")
-async def list_users_minimal(_: dict = Depends(get_current_user)):
+async def list_users_minimal(
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(get_current_user),
+):
     """Lista mínima de usuarios (id, name, role) — disponible a todos los autenticados
     para alimentar el filtro 'Registrado por' en búsqueda y reportes."""
-    cursor = db.usuarios.find({}, {"_id": 0, "id": 1, "nombre": 1, "rol": 1}).sort(
-        "nombre", 1
+    return await obtener_pagina(
+        db.usuarios,
+        {},
+        {"_id": 0, "id": 1, "nombre": 1, "rol": 1},
+        [("nombre", 1)],
+        pag,
+        tam,
     )
-    return [u async for u in cursor]
 
 
 @api.post("/usuarios", response_model=UserPublic, status_code=201)
@@ -392,9 +452,14 @@ async def create_user(
     usuario: UserCreate, _: dict = Depends(require_roles("Administrador"))
 ):
     email = usuario.email.lower().strip()
+    codigo_universitario = usuario.cu.strip() if usuario.cu else None
     existing = await db.usuarios.find_one({"email": email}, {"_id": 0})
     if existing:
         raise HTTPException(status_code=400, detail="El email ya está registrado.")
+    if codigo_universitario and await db.usuarios.find_one(
+        {"cu": codigo_universitario}, {"_id": 0}
+    ):
+        raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
     while True:
         id = str(uuid.uuid4())
         existing = await db.usuarios.find_one({"id": id}, {"_id": 0})
@@ -408,6 +473,7 @@ async def create_user(
         "rol": usuario.rol,
         "password_hash": hash_password(usuario.password),
         "created_at": iso(datetime.now(timezone.utc)),
+        "cu": codigo_universitario,
     }
     await db.usuarios.insert_one(doc)
     return UserPublic(
@@ -416,6 +482,7 @@ async def create_user(
         nombre=doc["nombre"],
         rol=doc["rol"],
         created_at=doc["created_at"],
+        cu=doc["cu"],
     )
 
 
@@ -428,6 +495,13 @@ async def update_user(
         update["nombre"] = usuario.nombre
     if usuario.rol is not None:
         update["rol"] = usuario.rol
+    if usuario.cu is not None:
+        cu = usuario.cu.strip() or None
+        if cu:
+            existente = await db.usuarios.find_one({"cu": cu}, {"_id": 0})
+            if existente and existente.get("id") != user_id:
+                raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
+        update["cu"] = cu
     if usuario.password:
         update["password_hash"] = hash_password(usuario.password)
     if not update:
@@ -456,15 +530,25 @@ async def delete_user(
         raise HTTPException(
             status_code=400, detail="No puedes eliminar el admin principal."
         )
+    if await db.resultados_biopsia.find_one({"usuario_id": user_id}, {"_id": 0}) or await db.resultados_citologia.find_one(
+        {"usuario_id": user_id}, {"_id": 0}
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar: el usuario registró resultados médicos.",
+        )
     await db.usuarios.delete_one({"id": user_id})
     return {"ok": True}
     # return {"message": "Usuario eliminado."}
 
 
 # ----------------------------- CRUD Tipos Muestras -----------------------------
-@api.get("/tipos-muestras", response_model=List[TipoMuestra])
+@api.get("/tipos-muestras")
 async def list_tipos_muestras(
-    q: Optional[str] = None, _: dict = Depends(get_current_user)
+    q: Optional[str] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(get_current_user),
 ):
     filt = {}
     if q:
@@ -473,10 +557,9 @@ async def list_tipos_muestras(
                 {"nombre": {"$regex": q, "$options": "i"}},
             ]
         }
-    tipos = (
-        await db.tipos_muestras.find(filt, {"_id": 0}).sort("nombre", 1).to_list(1000)
+    return await obtener_pagina(
+        db.tipos_muestras, filt, {"_id": 0}, [("nombre", 1)], pag, tam
     )
-    return tipos
 
 
 @api.post("/tipos-muestras", response_model=TipoMuestra)
@@ -511,6 +594,12 @@ async def update_tipo_muestra(
         update["nombre"] = tipo.nombre
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "nombre" in update:
+        existente = await db.tipos_muestras.find_one(
+            {"nombre": update["nombre"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != tipo_id:
+            raise HTTPException(status_code=400, detail="Tipo de muestra ya existe.")
     res = await db.tipos_muestras.update_one({"id": tipo_id}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
@@ -525,7 +614,7 @@ async def delete_tipo_muestra(
     target = await db.tipos_muestras.find_one({"id": tipo_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
-    if await db.muestras.find_one({"id_tipo_muestra": tipo_id}, {"_id": 0}):
+    if await db.muestras.find_one({"tipo_muestra_id": tipo_id}, {"_id": 0}):
         raise HTTPException(
             status_code=400, detail="No se puede eliminar: tiene muestras registradas."
         )
@@ -534,21 +623,29 @@ async def delete_tipo_muestra(
 
 
 # ----------------------------- CRUD Muestras -----------------------------
-@api.get("/muestras", response_model=List[Muestra])
+@api.get("/muestras")
 async def list_muestras(
-    tipo_muestra_id: Optional[str] = None, _: dict = Depends(get_current_user)
+    tipo_muestra_id: Optional[str] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(get_current_user),
 ):
     filt = {}
     if tipo_muestra_id:
         filt = {"tipo_muestra_id": tipo_muestra_id}
-    muestras = await db.muestras.find(filt, {"_id": 0}).sort("nombre", 1).to_list(1000)
-    return muestras
+    return await obtener_pagina(
+        db.muestras, filt, {"_id": 0}, [("nombre", 1)], pag, tam
+    )
 
 
 @api.post("/muestras", response_model=Muestra)
 async def create_muestra(
     muestra: MuestraCreate, _: dict = Depends(require_roles("Administrador"))
 ):
+    if not await db.tipos_muestras.find_one(
+        {"id": muestra.tipo_muestra_id}, {"_id": 0}
+    ):
+        raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
     existing = await db.muestras.find_one({"nombre": muestra.nombre}, {"_id": 0})
     if existing:
         raise HTTPException(status_code=400, detail="Muestra ya existe.")
@@ -576,6 +673,12 @@ async def update_muestra(
         update["nombre"] = muestra.nombre
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "nombre" in update:
+        existente = await db.muestras.find_one(
+            {"nombre": update["nombre"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != muestra_id:
+            raise HTTPException(status_code=400, detail="Muestra ya existe.")
     res = await db.muestras.update_one({"id": muestra_id}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Muestra no encontrada.")
@@ -583,28 +686,30 @@ async def update_muestra(
     return Muestra(**muestraUpdate)
 
 
-@api.delete("/muestras/{codigo}")
+@api.delete("/muestras/{muestra_id}")
 async def delete_muestra(
     muestra_id: str, _: dict = Depends(require_roles("Administrador"))
 ):
     target = await db.muestras.find_one({"id": muestra_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Muestra no encontrada.")
-    if await db.tarifas.find_one({"id_muestra": muestra_id}, {"_id": 0}):
+    if await db.tarifas.find_one({"muestra_id": muestra_id}, {"_id": 0}):
         raise HTTPException(
             status_code=400, detail="No se puede eliminar: tiene tarifas registradas."
         )
-    await db.tipos_muestras.delete_one({"id": muestra_id})
+    await db.muestras.delete_one({"id": muestra_id})
     return {"ok": True}
 
 
 # ==================== TARIFAS ====================
 
 
-@api.get("/tarifas", response_model=List[Tarifa])
+@api.get("/tarifas")
 async def get_tarifas(
     muestra_id: Optional[str] = None,
     vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
     query = {}
@@ -612,14 +717,17 @@ async def get_tarifas(
         query["muestra_id"] = muestra_id
     if vigente is not None:
         query["vigente"] = vigente
-    tarifas = await db.tarifas.find(query, {"_id": 0}).to_list(1000)
-    return tarifas
+    return await obtener_pagina(
+        db.tarifas, query, {"_id": 0}, [("nombre", 1)], pag, tam
+    )
 
 
 @api.post("/tarifas", response_model=Tarifa)
 async def create_tarifa(
     tarifa: TarifaCreate, _: dict = Depends(require_roles("Administrador"))
 ):
+    if not await db.muestras.find_one({"id": tarifa.muestra_id}, {"_id": 0}):
+        raise HTTPException(status_code=404, detail="Muestra no encontrada.")
     existing = await db.tarifas.find_one(
         {"nombre": tarifa.nombre, "precio": tarifa.precio}, {"_id": 0}
     )
@@ -671,6 +779,10 @@ async def delete_tarifa(
     target = await db.tarifas.find_one({"id": tarifa_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Tarifa no encontrada.")
+    if await db.estudios.find_one({"tarifa_id": tarifa_id}, {"_id": 0}):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene estudios registrados."
+        )
     await db.tarifas.delete_one({"id": tarifa_id})
     return {"ok": True}
 
@@ -678,10 +790,15 @@ async def delete_tarifa(
 # ==================== CENTROS SALUD ====================
 
 
-@api.get("/centros-salud", response_model=List[CentroSalud])
-async def get_centros_salud(current_user: dict = Depends(get_current_user)):
-    centros = await db.centros_salud.find({}, {"_id": 0}).to_list(1000)
-    return centros
+@api.get("/centros-salud")
+async def get_centros_salud(
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    return await obtener_pagina(
+        db.centros_salud, {}, {"_id": 0}, [("nombre", 1)], pag, tam
+    )
 
 
 @api.post("/centros-salud", response_model=CentroSalud)
@@ -719,6 +836,12 @@ async def update_centro_salud(
         update["email"] = centro.email
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "nombre" in update:
+        existente = await db.centros_salud.find_one(
+            {"nombre": update["nombre"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != centro_id:
+            raise HTTPException(status_code=400, detail="Centro de salud ya existe.")
     res = await db.centros_salud.update_one({"id": centro_id}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
@@ -733,6 +856,10 @@ async def delete_centro_salud(
     target = await db.centros_salud.find_one({"id": centro_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
+    if await db.estudios.find_one({"centro_salud_id": centro_id}, {"_id": 0}):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene estudios registrados."
+        )
     await db.centros_salud.delete_one({"id": centro_id})
     return {"ok": True}
     # return {"message": "Centro de salud eliminado."}
@@ -741,9 +868,12 @@ async def delete_centro_salud(
 # ==================== PACIENTES ====================
 
 
-@api.get("/pacientes", response_model=List[Paciente])
+@api.get("/pacientes")
 async def get_pacientes(
-    search: Optional[str] = None, current_user: dict = Depends(get_current_user)
+    search: Optional[str] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
 ):
     query = {}
     if search:
@@ -753,8 +883,14 @@ async def get_pacientes(
             {"apellido_materno": {"$regex": search, "$options": "i"}},
             {"nombres": {"$regex": search, "$options": "i"}},
         ]
-    pacientes = await db.pacientes.find(query, {"_id": 0}).to_list(1000)
-    return pacientes
+    return await obtener_pagina(
+        db.pacientes,
+        query,
+        {"_id": 0},
+        [("apellido_paterno", 1), ("apellido_materno", 1), ("nombres", 1)],
+        pag,
+        tam,
+    )
 
 
 @api.post("/pacientes", response_model=Paciente)
@@ -818,6 +954,10 @@ async def delete_paciente(ci: str, _: dict = Depends(require_roles("Administrado
     target = await db.pacientes.find_one({"ci": ci}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
+    if await db.estudios.find_one({"paciente_ci": ci}, {"_id": 0}):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: el paciente tiene estudios."
+        )
     await db.pacientes.delete_one({"ci": ci})
     return {"ok": True}
     # return {"message": "Paciente eliminado."}
@@ -826,15 +966,19 @@ async def delete_paciente(ci: str, _: dict = Depends(require_roles("Administrado
 # ==================== TIPOS FLORA MICROBIANA ====================
 
 
-@api.get("/tipos-flora", response_model=List[TipoFloraMicrobiana])
+@api.get("/tipos-flora")
 async def get_tipos_flora(
-    vigente: Optional[bool] = None, current_user: dict = Depends(get_current_user)
+    vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
 ):
     query = {}
     if vigente is not None:
         query["vigente"] = vigente
-    tipos = await db.tipos_flora.find(query, {"_id": 0}).to_list(1000)
-    return tipos
+    return await obtener_pagina(
+        db.tipos_flora, query, {"_id": 0}, [("tipo", 1)], pag, tam
+    )
 
 
 @api.post("/tipos-flora", response_model=TipoFloraMicrobiana)
@@ -868,6 +1012,12 @@ async def update_tipo_flora(
         update["vigente"] = tipo.vigente
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "tipo" in update:
+        existente = await db.tipos_flora.find_one(
+            {"tipo": update["tipo"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != tipo_id:
+            raise HTTPException(status_code=400, detail="Tipo de Flora ya existe.")
     result = await db.tipos_flora.update_one({"id": tipo_id}, {"$set": update})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Tipo de Flora no encontrada.")
@@ -883,6 +1033,13 @@ async def delete_tipo_flora(
     target = await db.tipos_flora.find_one({"id": tipo_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Tipo de Flora no encontrada.")
+    if await db.resultados_citologia.find_one(
+        {"flora_microbiana_id": tipo_id}, {"_id": 0}
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar: está asignada a resultados de citología.",
+        )
     await db.tipos_flora.delete_one({"id": tipo_id})
     return {"ok": True}
     # return {"message": "Tipo de Flora eliminada."}
@@ -891,15 +1048,19 @@ async def delete_tipo_flora(
 # ==================== DIAGNOSTICOS ====================
 
 
-@api.get("/diagnosticos", response_model=List[Diagnostico])
+@api.get("/diagnosticos")
 async def get_diagnosticos(
-    vigente: Optional[bool] = None, current_user: dict = Depends(get_current_user)
+    vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
 ):
     query = {}
     if vigente is not None:
         query["vigente"] = vigente
-    diagnosticos = await db.diagnosticos.find(query, {"_id": 0}).to_list(1000)
-    return diagnosticos
+    return await obtener_pagina(
+        db.diagnosticos, query, {"_id": 0}, [("diagnostico", 1)], pag, tam
+    )
 
 
 @api.post("/diagnosticos", response_model=Diagnostico)
@@ -933,6 +1094,12 @@ async def update_diagnostico(
         update["vigente"] = diagnostico.vigente
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "diagnostico" in update:
+        existente = await db.diagnosticos.find_one(
+            {"diagnostico": update["diagnostico"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != diag_id:
+            raise HTTPException(status_code=400, detail="Diagnóstico ya existe.")
     result = await db.diagnosticos.update_one({"id": diag_id}, {"$set": update})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Diagnóstico no encontrado.")
@@ -955,15 +1122,19 @@ async def delete_diagnostico(
 # ==================== BETHESDA ====================
 
 
-@api.get("/bethesda", response_model=List[Bethesda])
+@api.get("/bethesda")
 async def get_bethesda(
-    vigente: Optional[bool] = None, current_user: dict = Depends(get_current_user)
+    vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
 ):
     query = {}
     if vigente is not None:
         query["vigente"] = vigente
-    bethesda = await db.bethesda.find(query, {"_id": 0}).to_list(1000)
-    return bethesda
+    return await obtener_pagina(
+        db.bethesda, query, {"_id": 0}, [("tipo", 1)], pag, tam
+    )
 
 
 @api.post("/bethesda", response_model=Bethesda)
@@ -995,11 +1166,16 @@ async def update_bethesda(
         update["vigente"] = bethesda.vigente
     if not update:
         raise HTTPException(status_code=400, detail="Sin cambios.")
+    if "tipo" in update:
+        existente = await db.bethesda.find_one(
+            {"tipo": update["tipo"]}, {"_id": 0}
+        )
+        if existente and existente.get("id") != beth_id:
+            raise HTTPException(status_code=400, detail="Bethesda ya existe.")
     result = await db.bethesda.update_one({"id": beth_id}, {"$set": update})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Bethesda no encontrado.")
     bethUpdate = await db.bethesda.find_one({"id": beth_id}, {"_id": 0})
-    print (bethUpdate)
     return Bethesda(**bethUpdate)    
 
 
@@ -1017,6 +1193,9 @@ async def delete_bethesda(beth_id: str, _: dict = Depends(require_roles("Adminis
 
 
 async def generate_estudio_codigo(tipo_estudio: str) -> str:
+    if hasattr(db, "generar_codigo_estudio"):
+        return await db.generar_codigo_estudio(tipo_estudio)
+
     year = datetime.now(timezone.utc).year
     prefix = "B" if tipo_estudio == "Biopsia" else "C"
 
@@ -1036,10 +1215,20 @@ async def generate_estudio_codigo(tipo_estudio: str) -> str:
     return f"{prefix}-{next_num:04d}-{year}"
 
 
-@api.get("/estudios", response_model=List[Estudio])
-async def get_estudios(current_user: dict = Depends(get_current_user)):
-    estudios = await db.estudios.find({}, {"_id": 0}).to_list(1000)
-    return estudios
+@api.get("/estudios")
+async def get_estudios(
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    return await obtener_pagina(
+        db.estudios,
+        {},
+        {"_id": 0},
+        [("fecha_recepcion", -1), ("codigo", -1)],
+        pag,
+        tam,
+    )
 
 
 @api.get("/estudios/{codigo}")
@@ -1082,6 +1271,22 @@ async def create_estudio(
 ):
     if current_user["rol"] not in ["Administrador", "Recepcionista"]:
         raise HTTPException(status_code=403, detail="No autorizado.")
+    if not await db.pacientes.find_one({"ci": estudio.paciente_ci}, {"_id": 0}):
+        raise HTTPException(status_code=404, detail="Paciente no encontrado.")
+    muestra = await db.muestras.find_one({"id": estudio.muestra_id}, {"_id": 0})
+    if not muestra:
+        raise HTTPException(status_code=404, detail="Muestra no encontrada.")
+    tarifa = await db.tarifas.find_one({"id": estudio.tarifa_id}, {"_id": 0})
+    if not tarifa or tarifa.get("muestra_id") != estudio.muestra_id:
+        raise HTTPException(status_code=400, detail="La tarifa no corresponde a la muestra.")
+    if not await db.centros_salud.find_one(
+        {"id": estudio.centro_salud_id}, {"_id": 0}
+    ):
+        raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
+    if muestra.get("tipo_estudio") != estudio.tipo_estudio:
+        raise HTTPException(
+            status_code=400, detail="El tipo de estudio no corresponde a la muestra."
+        )
     now = datetime.now(timezone.utc)
     codigo = await generate_estudio_codigo(estudio.tipo_estudio)
 
@@ -1103,6 +1308,13 @@ async def create_resultado_biopsia(
 ):
     if current_user["rol"] not in ["Medico", "Administrador"]:
         raise HTTPException(status_code=403, detail="No autorizado.")
+    estudio = await db.estudios.find_one(
+        {"codigo": resultado.estudio_codigo}, {"_id": 0}
+    )
+    if not estudio:
+        raise HTTPException(status_code=404, detail="Estudio no encontrado.")
+    if estudio.get("tipo_estudio") != "Biopsia":
+        raise HTTPException(status_code=400, detail="El estudio no es una biopsia.")
     existing = await db.resultados_biopsia.find_one(
         {"estudio_codigo": resultado.estudio_codigo}, {"_id": 0}
     )
@@ -1130,7 +1342,7 @@ async def update_resultado_biopsia(
     existing = await db.resultados_biopsia.find_one(
         {"estudio_codigo": estudio_codigo}, {"_id": 0}
     )
-    if existing and existing.get("Finalizado"):
+    if existing and existing.get("finalizado"):
         raise HTTPException(
             status_code=400,
             detail="El resultado ya fue finalizado y no puede ser editado.",
@@ -1181,6 +1393,17 @@ async def create_resultado_citologia(
 ):
     if current_user["rol"] not in ["Medico", "Administrador"]:
         raise HTTPException(status_code=403, detail="No autorizado")    
+    estudio = await db.estudios.find_one(
+        {"codigo": resultado.estudio_codigo}, {"_id": 0}
+    )
+    if not estudio:
+        raise HTTPException(status_code=404, detail="Estudio no encontrado.")
+    if estudio.get("tipo_estudio") != "Citologia":
+        raise HTTPException(status_code=400, detail="El estudio no es una citología.")
+    if not await db.tipos_flora.find_one(
+        {"id": resultado.flora_microbiana_id}, {"_id": 0}
+    ):
+        raise HTTPException(status_code=404, detail="Tipo de flora no encontrado.")
     existing = await db.resultados_citologia.find_one(
         {"estudio_codigo": resultado.estudio_codigo}, {"_id": 0}
     )
@@ -1266,7 +1489,7 @@ async def reporte_estadistica(
     if current_user["rol"] not in ["Estadistica", "Administrador"]:
         raise HTTPException(status_code=403, detail="No autorizado")
 
-    query = {"centro_salud_codigo": centro_salud_codigo}
+    query = {"centro_salud_id": centro_salud_codigo}
 
     if filtro == "hoy":
         hoy = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1289,9 +1512,9 @@ async def reporte_estadistica(
     for est in estudios:
         paciente = await db.pacientes.find_one({"ci": est["paciente_ci"]}, {"_id": 0})
         muestra = await db.muestras.find_one(
-            {"codigo": est["muestra_codigo"]}, {"_id": 0}
+            {"id": est["muestra_id"]}, {"_id": 0}
         )
-        tarifa = await db.tarifas.find_one({"codigo": est["tarifa_codigo"]}, {"_id": 0})
+        tarifa = await db.tarifas.find_one({"id": est["tarifa_id"]}, {"_id": 0})
 
         cantidad_val = est.get("cantidad", 1)
         precio_unitario = tarifa["precio"] if tarifa else 0
@@ -1318,7 +1541,7 @@ async def reporte_estadistica(
             biopsias.append(item)
 
     centro = await db.centros_salud.find_one(
-        {"codigo": centro_salud_codigo}, {"_id": 0}
+        {"id": centro_salud_codigo}, {"_id": 0}
     )
 
     return {
@@ -1335,6 +1558,47 @@ async def reporte_estadistica(
 
 @app.on_event("startup")
 async def create_admin_user():
+    if hasattr(db, "validar_esquema"):
+        await db.validar_esquema()
+    else:
+        await db.usuarios.create_index([("email", 1)], name="ix_usuarios_email")
+        await db.usuarios.create_index([("cu", 1)], name="ix_usuarios_cu")
+        await db.tipos_muestras.create_index([("nombre", 1)], name="ix_tipos_muestras_nombre")
+        await db.muestras.create_index(
+            [("tipo_muestra_id", 1), ("nombre", 1)],
+            name="ix_muestras_tipo_nombre",
+        )
+        await db.tarifas.create_index(
+            [("muestra_id", 1), ("vigente", 1)],
+            name="ix_tarifas_muestra_vigente",
+        )
+        await db.centros_salud.create_index([("nombre", 1)], name="ix_centros_nombre")
+        await db.pacientes.create_index([("ci", 1)], name="ix_pacientes_ci")
+        await db.pacientes.create_index(
+            [("apellido_paterno", 1), ("apellido_materno", 1), ("nombres", 1)],
+            name="ix_pacientes_nombre",
+        )
+        await db.tipos_flora.create_index(
+            [("tipo", 1), ("vigente", 1)], name="ix_tipos_flora_vigente"
+        )
+        await db.diagnosticos.create_index(
+            [("diagnostico", 1), ("vigente", 1)],
+            name="ix_diagnosticos_vigente",
+        )
+        await db.bethesda.create_index(
+            [("tipo", 1), ("vigente", 1)], name="ix_bethesda_vigente"
+        )
+        await db.estudios.create_index([("codigo", 1)], name="ix_estudios_codigo")
+        await db.estudios.create_index(
+            [("centro_salud_id", 1), ("fecha_recepcion", 1), ("tipo_estudio", 1)],
+            name="ix_estudios_centro_fecha_tipo",
+        )
+        await db.resultados_biopsia.create_index(
+            [("estudio_codigo", 1)], name="ix_biopsia_estudio"
+        )
+        await db.resultados_citologia.create_index(
+            [("estudio_codigo", 1)], name="ix_citologia_estudio"
+        )
     # Create default admin user if none exists
     admin = await db.usuarios.find_one({"email": ADMIN_EMAIL.lower()})
     if admin is None:

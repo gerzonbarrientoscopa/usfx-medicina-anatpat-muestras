@@ -87,7 +87,7 @@ export const RecepcionPage = () => {
 
   const fetchTiposMuestras = async () => {
     try {
-      const response = await apiClient.get("/tipos-muestras");
+      const response = await apiClient.get("/tipos-muestras?tam=100");
       setTiposMuestras(response.data);
     } catch (error) {
       toast.error("Error al cargar tipos de muestras");
@@ -97,7 +97,7 @@ export const RecepcionPage = () => {
   const fetchMuestras = async (tipoId) => {
     try {
       const response = await apiClient.get(
-        `/muestras?tipo_muestra_id=${tipoId}`,
+        `/muestras?tipo_muestra_id=${tipoId}&tam=100`,
       );
       setMuestras(response.data);
     } catch (error) {
@@ -108,7 +108,7 @@ export const RecepcionPage = () => {
   const fetchTarifas = async (muestraId) => {
     try {
       const response = await apiClient.get(
-        `/tarifas?muestra_id=${muestraId}&vigente=true`,
+        `/tarifas?muestra_id=${muestraId}&vigente=true&tam=100`,
       );
       setTarifas(response.data);
     } catch (error) {
@@ -119,7 +119,8 @@ export const RecepcionPage = () => {
   const fetchPacientes = async (search = "") => {
     try {
       const url = search ? `/pacientes?search=${search}` : "/pacientes";
-      const response = await apiClient.get(url);
+      const separador = url.includes("?") ? "&" : "?";
+      const response = await apiClient.get(`${url}${separador}tam=100`);
       setPacientes(response.data);
     } catch (error) {
       toast.error("Error al cargar pacientes");
@@ -128,7 +129,7 @@ export const RecepcionPage = () => {
 
   const fetchCentrosSalud = async () => {
     try {
-      const response = await apiClient.get("/centros-salud");
+      const response = await apiClient.get("/centros-salud?tam=100");
       setCentrosSalud(response.data);
     } catch (error) {
       toast.error("Error al cargar centros de salud");

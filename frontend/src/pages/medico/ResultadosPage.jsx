@@ -103,9 +103,20 @@ export const ResultadosPage = () => {
 
   const fetchAniosDisponibles = async () => {
     try {
-      const response = await apiClient.get("/estudios");
+      const paginaEstudios = await apiClient.get("/estudios?tam=100");
+      const estudios = [...paginaEstudios.data];
+      let numeroPagina = paginaEstudios.data.paginacion?.page || 1;
+      const paginasDisponibles = Math.min(
+        paginaEstudios.data.paginacion?.pages || 1,
+        10,
+      );
+      while (numeroPagina < paginasDisponibles) {
+        numeroPagina += 1;
+        const siguiente = await paginaEstudios.data.cargarPagina(numeroPagina);
+        estudios.push(...siguiente);
+      }
       const anios = [
-        ...new Set(response.data.map((e) => e.codigo.split("-")[2])),
+        ...new Set(estudios.map((estudio) => estudio.codigo.split("-")[2])),
       ];
       setAniosDisponibles(
         anios.length > 0 ? anios : [new Date().getFullYear().toString()],
@@ -117,7 +128,7 @@ export const ResultadosPage = () => {
 
   const fetchTiposFlora = async () => {
     try {
-      const response = await apiClient.get("/tipos-flora?vigente=true");
+      const response = await apiClient.get("/tipos-flora?vigente=true&tam=100");
       setTiposFlora(response.data);
     } catch (error) {
       console.error("Error loading flora types");
@@ -126,7 +137,7 @@ export const ResultadosPage = () => {
 
   const fetchBethesda = async () => {
     try {
-      const response = await apiClient.get("/bethesda?vigente=true");
+      const response = await apiClient.get("/bethesda?vigente=true&tam=100");
       setBethesda(response.data);
     } catch (error) {
       console.error("Error loading bethesda");
@@ -135,7 +146,7 @@ export const ResultadosPage = () => {
 
   const fetchDiagnosticos = async () => {
     try {
-      const response = await apiClient.get("/diagnosticos?vigente=true");
+      const response = await apiClient.get("/diagnosticos?vigente=true&tam=100");
       setDiagnosticos(response.data);
     } catch (error) {
       console.error("Error loading diagnosticos");

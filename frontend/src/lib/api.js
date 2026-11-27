@@ -1,9 +1,14 @@
 import axios from "axios";
 
-const API_URL = `${process.env.REACT_APP_BACKEND_URL || ''}/api`;
+const urlServidor = process.env.REACT_APP_BACKEND_URL?.replace(/\/+$/, "");
+const URL_API = urlServidor
+  ? urlServidor.endsWith("/api")
+    ? urlServidor
+    : `${urlServidor}/api`
+  : "/api";
 
 export const apiClient = axios.create({
-  baseURL: API_URL,
+  baseURL: URL_API,
   headers: {
     "Content-Type": "application/json",
   },
@@ -21,7 +26,50 @@ apiClient.interceptors.request.use(
 );
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const datos = response.data;
+    if (
+      datos &&
+      !Array.isArray(datos) &&
+      Array.isArray(datos.items) &&
+      Number.isInteger(datos.page) &&
+      Number.isInteger(datos.size)
+    ) {
+      const elementos = datos.items;
+      const configuracion = response.config;
+      const paginacion = {
+        total: datos.total,
+        page: datos.page,
+        size: datos.size,
+        pages: datos.pages,
+      };
+      Object.defineProperties(elementos, {
+        paginacion: { value: paginacion, configurable: true },
+        cargarPagina: {
+          configurable: true,
+          value: async (numeroPagina) => {
+            const ruta = configuracion.url || "";
+            const esAbsoluta = /^https?:\/\//i.test(ruta);
+            const direccion = new URL(
+              ruta,
+              esAbsoluta ? undefined : "http://api.local",
+            );
+            direccion.searchParams.set("pag", String(numeroPagina));
+            direccion.searchParams.set("tam", String(paginacion.size));
+            const siguiente = await apiClient.get(
+              esAbsoluta
+                ? direccion.toString()
+                : `${direccion.pathname}${direccion.search}`,
+            );
+            return siguiente.data;
+          },
+        },
+      });
+      response.paginacion = paginacion;
+      response.data = elementos;
+    }
+    return response;
+  },
   (error) => {
     const detail = error?.response?.data?.detail;
     let friendlyMessage = error?.message || "Error inesperado";
@@ -66,3 +114,5 @@ export function formatFastApiError(err) {
   if (detail && typeof detail.msg === "string") return detail.msg;
   return String(detail);
 }
+
+export const formatApiError = formatFastApiError;

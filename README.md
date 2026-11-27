@@ -71,9 +71,9 @@ sistema-patologia/
 
 ## 🛠️ Stack Tecnológico
 
-- **Backend:** FastAPI 0.110 + Motor (MongoDB async) + JWT
+- **Backend:** FastAPI 0.110 + Motor (MongoDB async) o SQL Server mediante ODBC + JWT
 - **Frontend:** React 19 + shadcn/ui + Tailwind CSS
-- **Base de Datos:** MongoDB 7.0
+- **Base de Datos:** MongoDB 7.0; SQL Server 2012 y 2025 como variantes locales
 - **Autenticación:** JWT + bcrypt
 - **Contenedores:** Docker + Docker Compose
 
@@ -117,6 +117,82 @@ yarn start
 
 # Opción 2: Docker
 docker run -d -p 27017:27017 --name mongodb mongo:7.0
+```
+
+## SQL Server local (2025 y 2012)
+
+El proyecto conserva MongoDB y ofrece dos puntos de entrada SQL que comparten
+las rutas y los contratos de la API:
+
+- SQL Server 2025: `backend/serverSQL.py` (ODBC Driver 18).
+- SQL Server 2012: `backend/serverSQL2012.py` (ODBC Driver 17).
+- Esquema propio de patología: `backend/TablasPatologia.sql`.
+
+Los archivos `serverSQL` y `Tablas.Sql` de referencia pertenecen a
+ComprobantesDB; no instale ese esquema en la base de patología. El esquema
+`TablasPatologia.sql` crea `PatologiaDB` y usa nombres físicos en español.
+Este script prepara tablas, pero no copia registros existentes desde MongoDB.
+
+### Preparar SQL Server en la computadora local
+
+1. Instale SQL Server y el controlador ODBC de Microsoft correspondiente
+   (18 para SQL Server 2025; 17 para SQL Server 2012).
+2. Abra `backend/TablasPatologia.sql` en SQL Server Management Studio y
+   ejecútelo localmente. El script no elimina la base ni las tablas existentes.
+3. Desde la raíz del proyecto, instale las dependencias de SQL:
+
+   ```powershell
+   py -m pip install -r backend/requirements-sql.txt
+   ```
+
+4. En PowerShell, configure las variables de conexión y del administrador
+   solo en esa computadora:
+
+   ```powershell
+   $env:SQLSERVER_HOST = "localhost"
+   $env:SQLSERVER_DATABASE = "PatologiaDB"
+   $env:SQLSERVER_DRIVER = "ODBC Driver 18 for SQL Server"
+   $env:SQLSERVER_USER = "<usuario de SQL Server>"
+   $env:SQLSERVER_PASSWORD = "<contraseña de SQL Server>"
+   $env:JWT_SECRET = "<clave aleatoria larga>"
+   $env:ADMIN_EMAIL = "<correo administrador>"
+   $env:ADMIN_NAME = "<nombre administrador>"
+   $env:ADMIN_PASSWORD = "<contraseña administrador>"
+   ```
+
+   Para autenticación integrada, configure `SQLSERVER_TRUSTED_AUTH=1` en lugar
+   de `SQLSERVER_USER` y `SQLSERVER_PASSWORD`.
+
+5. Inicie **una** versión del backend desde la raíz:
+
+   ```powershell
+   py -m uvicorn backend.serverSQL:app --host 127.0.0.1 --port 8002
+   ```
+
+   Para SQL Server 2012, cambie el módulo por
+   `backend.serverSQL2012:app` y configure
+   `$env:SQLSERVER_DRIVER = "ODBC Driver 17 for SQL Server"`.
+
+6. En otra terminal local, dirija el frontend a ese backend:
+
+   ```powershell
+   $env:BACKEND_PROXY_TARGET = "http://127.0.0.1:8002"
+   yarn --cwd frontend start
+   ```
+
+   Abra `http://localhost:3000`. La vista previa de Replit sigue usando
+   MongoDB; no ejecuta este esquema ni conecta con SQL Server.
+
+7. Compruebe `http://127.0.0.1:8002/docs`, inicie sesión y pruebe creación,
+   actualización, búsqueda y paginación con datos de prueba locales. Los
+   listados paginados usan `pag` y `tam` y responden con `items`, `total`,
+   `page`, `size` y `pages`.
+
+Antes de conectar con la base local, ejecute las pruebas del adaptador (no
+requieren ni abren una conexión SQL):
+
+```powershell
+py -m unittest backend.test_sql_adapter
 ```
 
 ## 🐳 Comandos Docker Útiles

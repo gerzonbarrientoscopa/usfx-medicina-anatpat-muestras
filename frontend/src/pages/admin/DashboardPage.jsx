@@ -25,10 +25,10 @@ export const DashboardPage = () => {
       ]);
       
       setStats({
-        usuarios: usuarios.data.length,
-        centros: centros.data.length,
-        pacientes: pacientes.data.length,
-        tiposMuestras: tipos.data.length
+        usuarios: usuarios.data.paginacion?.total ?? usuarios.data.length,
+        centros: centros.data.paginacion?.total ?? centros.data.length,
+        pacientes: pacientes.data.paginacion?.total ?? pacientes.data.length,
+        tiposMuestras: tipos.data.paginacion?.total ?? tipos.data.length
       });
     } catch (error) {
       console.error('Error loading stats:', error);

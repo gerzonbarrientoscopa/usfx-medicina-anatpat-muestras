@@ -10,6 +10,7 @@ const isDevServer = process.env.NODE_ENV !== "production";
 const config = {
   enableHealthCheck: process.env.ENABLE_HEALTH_CHECK === "true",
 };
+const destinoBackend = process.env.BACKEND_PROXY_TARGET || "http://127.0.0.1:8000";
 
 // Conditionally load health check modules only if enabled
 let WebpackHealthPlugin;
@@ -67,7 +68,7 @@ webpackConfig.devServer = (devServerConfig) => {
   devServerConfig.proxy = {
     ...devServerConfig.proxy,
     "/api": {
-      target: "http://127.0.0.1:8000",
+      target: destinoBackend,
       changeOrigin: true,
     },
   };

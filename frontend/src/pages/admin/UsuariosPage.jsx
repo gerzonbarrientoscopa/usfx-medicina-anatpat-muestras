@@ -17,7 +17,8 @@ export const UsuariosPage = () => {
     nombre: '',
     email: '',
     password: '',
-    rol: 'Recepcionista'
+    rol: 'Recepcionista',
+    cu: ''
   });
 
   useEffect(() => {
@@ -72,12 +73,13 @@ export const UsuariosPage = () => {
   const handleClose = () => {
     setOpen(false);
     setEditingUsuario(null);
-    setFormData({ nombre: '', email: '', password: '', rol: 'Recepcionista' });
+    setFormData({ nombre: '', email: '', password: '', rol: 'Recepcionista', cu: '' });
   };
 
   const columns = [
     { header: 'Código', accessor: 'id' },
     { header: 'Correo', accessor: 'email' },
+    { header: 'C.U.', accessor: 'cu' },
     { header: 'Nombre', accessor: 'nombre' },    
     { header: 'Rol', accessor: 'rol' },
   ];
@@ -120,6 +122,15 @@ export const UsuariosPage = () => {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="cu">Código universitario</Label>
+                <Input
+                  id="cu"
+                  value={formData.cu || ''}
+                  onChange={(e) => setFormData({ ...formData, cu: e.target.value })}
+                  maxLength={128}
                 />
               </div>
               <div className="space-y-2">

@@ -12,14 +12,38 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const DataTable = ({ columns, data, onEdit, onDelete, onView, viewLabel="Ver", itemsPerPage = 10 }) => {
   const [currentPage, setCurrentPage] = useState(0);
+  const [datosPaginados, setDatosPaginados] = useState(data);
+  const [errorPaginacion, setErrorPaginacion] = useState("");
 
-  const totalPages = Math.ceil(data.length / itemsPerPage);
+  React.useEffect(() => {
+    setDatosPaginados(data);
+    setCurrentPage(0);
+    setErrorPaginacion("");
+  }, [data]);
+
+  const paginacion = datosPaginados?.paginacion;
+  const paginaActual = paginacion?.page || currentPage + 1;
+  const totalPages = paginacion?.pages || Math.ceil(data.length / itemsPerPage);
   const startIndex = currentPage * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
-  const currentData = data.slice(startIndex, endIndex);
+  const inicioDatos = paginacion ? (paginaActual - 1) * paginacion.size : startIndex;
+  const finDatos = paginacion
+    ? inicioDatos + datosPaginados.length
+    : Math.min(endIndex, data.length);
+  const currentData = paginacion ? datosPaginados : data.slice(startIndex, endIndex);
 
-  const goToPage = (page) => {
-    setCurrentPage(Math.max(0, Math.min(page, totalPages - 1)));
+  const cambiarPagina = async (numeroPagina) => {
+    const paginaDestino = Math.max(0, Math.min(numeroPagina, totalPages - 1));
+    if (paginacion && datosPaginados?.cargarPagina) {
+      setErrorPaginacion("");
+      try {
+        setDatosPaginados(await datosPaginados.cargarPagina(paginaDestino + 1));
+      } catch (_error) {
+        setErrorPaginacion("No se pudo cargar esta página. Intente nuevamente.");
+      }
+      return;
+    }
+    setCurrentPage(paginaDestino);
   };
 
   return (
@@ -100,32 +124,41 @@ export const DataTable = ({ columns, data, onEdit, onDelete, onView, viewLabel="
       {totalPages > 1 && (
         <div className="flex items-center justify-between px-6 py-4 border-t border-slate-200">
           <p className="text-sm text-slate-600">
-            Mostrando {startIndex + 1} - {Math.min(endIndex, data.length)} de {data.length}
+            Mostrando {inicioDatos + 1} - {finDatos} de {paginacion?.total ?? data.length}
           </p>
           <div className="flex gap-2">
             <Button
               size="sm"
               variant="outline"
-              onClick={() => goToPage(currentPage - 1)}
-              disabled={currentPage === 0}
+              onClick={() => cambiarPagina(paginaActual - 2)}
+              disabled={paginacion ? paginaActual <= 1 : currentPage === 0}
               data-testid="prev-page-button"
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
             <span className="flex items-center px-3 text-sm text-slate-600">
-              Página {currentPage + 1} de {totalPages}
+              Página {paginaActual} de {totalPages}
             </span>
             <Button
               size="sm"
               variant="outline"
-              onClick={() => goToPage(currentPage + 1)}
-              disabled={currentPage >= totalPages - 1}
+              onClick={() => cambiarPagina(paginaActual)}
+              disabled={
+                paginacion
+                  ? paginaActual >= totalPages
+                  : currentPage >= totalPages - 1
+              }
               data-testid="next-page-button"
             >
               <ChevronRight className="h-4 w-4" />
             </Button>
           </div>
         </div>
+      )}
+      {errorPaginacion && (
+        <p role="alert" className="px-6 pb-4 text-sm text-red-600">
+          {errorPaginacion}
+        </p>
       )}
     </div>
   );
