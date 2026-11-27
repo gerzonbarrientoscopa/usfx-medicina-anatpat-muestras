@@ -188,6 +188,10 @@ Este script prepara tablas, pero no copia registros existentes desde MongoDB.
    listados paginados usan `pag` y `tam` y responden con `items`, `total`,
    `page`, `size` y `pages`.
 
+El acceso institucional SSO queda pendiente de un mecanismo verificable del
+proveedor (firma o token). La referencia adjunta solo comprueba el C.U. y una
+hora reciente; no se habilitará ese flujo sin autenticación real del emisor.
+
 Antes de conectar con la base local, ejecute las pruebas del adaptador (no
 requieren ni abren una conexión SQL):
 
