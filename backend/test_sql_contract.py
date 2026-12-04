@@ -99,6 +99,55 @@ class PruebasContratoSQL(unittest.TestCase):
             },
         )
 
+    def test_esquema_sql_usa_ids_enteros_autoincrementales(self):
+        esquema = (
+            RAIZ_PROYECTO / "backend" / "TablasPatologia.sql"
+        ).read_text(encoding="utf-8")
+        for tabla in (
+            "usuarios",
+            "tipos_muestras",
+            "muestras",
+            "tarifas",
+            "centros_salud",
+            "tipos_flora",
+            "diagnosticos",
+            "bethesda",
+        ):
+            with self.subTest(tabla=tabla):
+                self.assertRegex(
+                    esquema,
+                    rf"CREATE TABLE dbo\.{tabla} \(\s*id int IDENTITY\(1,1\)",
+                )
+        for columna in (
+            "tipo_muestra_id",
+            "muestra_id",
+            "tarifa_id",
+            "centro_salud_id",
+            "usuario_id",
+            "flora_microbiana_id",
+        ):
+            with self.subTest(columna=columna):
+                self.assertRegex(esquema, rf"\b{columna} int NOT NULL")
+        self.assertNotIn("id nvarchar(36)", esquema)
+        self.assertIn("Use una base nueva", esquema)
+
+    def test_backend_sql_devuelve_ids_como_cadenas(self):
+        registro = server_sql_core._normalizar_identificadores(
+            {"id": 7, "muestra_id": 12, "nombre": "Muestra"}
+        )
+        self.assertEqual(
+            registro,
+            {"id": "7", "muestra_id": "12", "nombre": "Muestra"},
+        )
+
+    def test_insert_sql_obtiene_id_generado_sin_enviarlo(self):
+        consulta, parametros = server_sql_core._crear_insert(
+            "tipos_muestras", {"nombre": "Biopsia"}, devolver_id=True
+        )
+        self.assertIn("OUTPUT INSERTED.id", consulta)
+        self.assertNotIn("[id]", consulta)
+        self.assertEqual(parametros, ("Biopsia",))
+
     def test_cada_entrada_usa_el_controlador_que_corresponde(self):
         from unittest.mock import patch
 

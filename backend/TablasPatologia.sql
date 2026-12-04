@@ -2,6 +2,8 @@
    Ejecutar manualmente en SQL Server desde la computadora del usuario.
    Compatible con SQL Server 2012 y versiones posteriores.
    No elimina bases de datos ni tablas existentes.
+   Las entidades con columna id usan INT IDENTITY; este script no convierte
+   UUID ni migra bases creadas con el esquema anterior.
 */
 IF DB_ID(N'PatologiaDB') IS NULL
 BEGIN
@@ -14,9 +16,38 @@ SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
 
+IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+        (N'dbo.usuarios', N'id', 1),
+        (N'dbo.tipos_muestras', N'id', 1),
+        (N'dbo.muestras', N'id', 1),
+        (N'dbo.muestras', N'tipo_muestra_id', 0),
+        (N'dbo.tarifas', N'id', 1),
+        (N'dbo.tarifas', N'muestra_id', 0),
+        (N'dbo.centros_salud', N'id', 1),
+        (N'dbo.tipos_flora', N'id', 1),
+        (N'dbo.diagnosticos', N'id', 1),
+        (N'dbo.bethesda', N'id', 1),
+        (N'dbo.estudios', N'muestra_id', 0),
+        (N'dbo.estudios', N'tarifa_id', 0),
+        (N'dbo.estudios', N'centro_salud_id', 0),
+        (N'dbo.resultados_biopsia', N'usuario_id', 0),
+        (N'dbo.resultados_citologia', N'flora_microbiana_id', 0),
+        (N'dbo.resultados_citologia', N'usuario_id', 0)
+    ) AS esperadas(tabla, columna, es_identidad)
+    INNER JOIN sys.columns AS c
+        ON c.object_id = OBJECT_ID(esperadas.tabla)
+       AND c.name = esperadas.columna
+    WHERE c.system_type_id <> 56
+       OR (esperadas.es_identidad = 1 AND c.is_identity <> 1)
+)
+    THROW 51001, 'El esquema existente no usa INT IDENTITY. Use una base nueva; este script no migra UUID ni datos.', 1;
+GO
+
 IF OBJECT_ID(N'dbo.usuarios', N'U') IS NULL
 CREATE TABLE dbo.usuarios (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_usuarios PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_usuarios PRIMARY KEY,
     email nvarchar(320) NOT NULL,
     nombre nvarchar(200) NOT NULL,
     rol nvarchar(30) NOT NULL,
@@ -36,7 +67,7 @@ GO
 
 IF OBJECT_ID(N'dbo.tipos_muestras', N'U') IS NULL
 CREATE TABLE dbo.tipos_muestras (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_tipos_muestras PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_tipos_muestras PRIMARY KEY,
     numero int NOT NULL,
     nombre nvarchar(200) NOT NULL,
     CONSTRAINT UQ_pat_tipos_muestras_nombre UNIQUE (nombre)
@@ -44,23 +75,23 @@ CREATE TABLE dbo.tipos_muestras (
 GO
 IF OBJECT_ID(N'dbo.muestras', N'U') IS NULL
 CREATE TABLE dbo.muestras (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_muestras PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_muestras PRIMARY KEY,
     numero int NOT NULL,
     nombre nvarchar(200) NOT NULL,
     tipo_estudio nvarchar(30) NOT NULL,
-    tipo_muestra_id nvarchar(36) NOT NULL,
+    tipo_muestra_id int NOT NULL,
     CONSTRAINT FK_pat_muestras_tipo FOREIGN KEY (tipo_muestra_id) REFERENCES dbo.tipos_muestras(id),
     CONSTRAINT UQ_pat_muestras_nombre UNIQUE (nombre)
 );
 GO
 IF OBJECT_ID(N'dbo.tarifas', N'U') IS NULL
 CREATE TABLE dbo.tarifas (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_tarifas PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_tarifas PRIMARY KEY,
     nombre nvarchar(200) NOT NULL,
     precio decimal(19,2) NOT NULL,
     nombre_descuento nvarchar(200) NOT NULL CONSTRAINT DF_pat_tarifas_descuento DEFAULT N'',
     monto_descuento decimal(19,2) NOT NULL CONSTRAINT DF_pat_tarifas_monto DEFAULT 0,
-    muestra_id nvarchar(36) NOT NULL,
+    muestra_id int NOT NULL,
     vigente bit NOT NULL CONSTRAINT DF_pat_tarifas_vigente DEFAULT 1,
     CONSTRAINT FK_pat_tarifas_muestra FOREIGN KEY (muestra_id) REFERENCES dbo.muestras(id),
     CONSTRAINT CK_pat_tarifas_precios CHECK (precio >= 0 AND monto_descuento >= 0)
@@ -72,7 +103,7 @@ GO
 
 IF OBJECT_ID(N'dbo.centros_salud', N'U') IS NULL
 CREATE TABLE dbo.centros_salud (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_centros_salud PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_centros_salud PRIMARY KEY,
     nombre nvarchar(200) NOT NULL,
     direccion nvarchar(500) NOT NULL,
     telefono nvarchar(80) NOT NULL,
@@ -98,21 +129,21 @@ GO
 
 IF OBJECT_ID(N'dbo.tipos_flora', N'U') IS NULL
 CREATE TABLE dbo.tipos_flora (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_tipos_flora PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_tipos_flora PRIMARY KEY,
     tipo nvarchar(200) NOT NULL CONSTRAINT UQ_pat_tipos_flora_tipo UNIQUE,
     vigente bit NOT NULL CONSTRAINT DF_pat_tipos_flora_vigente DEFAULT 1
 );
 GO
 IF OBJECT_ID(N'dbo.diagnosticos', N'U') IS NULL
 CREATE TABLE dbo.diagnosticos (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_diagnosticos PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_diagnosticos PRIMARY KEY,
     diagnostico nvarchar(450) NOT NULL CONSTRAINT UQ_pat_diagnosticos_nombre UNIQUE,
     vigente bit NOT NULL CONSTRAINT DF_pat_diagnosticos_vigente DEFAULT 1
 );
 GO
 IF OBJECT_ID(N'dbo.bethesda', N'U') IS NULL
 CREATE TABLE dbo.bethesda (
-    id nvarchar(36) NOT NULL CONSTRAINT PK_pat_bethesda PRIMARY KEY,
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_bethesda PRIMARY KEY,
     tipo nvarchar(200) NOT NULL CONSTRAINT UQ_pat_bethesda_tipo UNIQUE,
     vigente bit NOT NULL CONSTRAINT DF_pat_bethesda_vigente DEFAULT 1
 );
@@ -123,12 +154,12 @@ CREATE TABLE dbo.estudios (
     codigo nvarchar(32) NOT NULL CONSTRAINT PK_pat_estudios PRIMARY KEY,
     tipo_estudio nvarchar(30) NOT NULL,
     paciente_ci nvarchar(40) NOT NULL,
-    muestra_id nvarchar(36) NOT NULL,
-    tarifa_id nvarchar(36) NOT NULL,
+    muestra_id int NOT NULL,
+    tarifa_id int NOT NULL,
     cantidad int NOT NULL CONSTRAINT DF_pat_estudios_cantidad DEFAULT 1,
     precio_final decimal(19,2) NOT NULL,
     medico_solicitante nvarchar(200) NOT NULL,
-    centro_salud_id nvarchar(36) NOT NULL,
+    centro_salud_id int NOT NULL,
     cod_factura_centro nvarchar(80) NOT NULL CONSTRAINT DF_pat_estudios_factura DEFAULT N'',
     fecha_recepcion date NOT NULL,
     hora_recepcion time(0) NOT NULL,
@@ -166,7 +197,7 @@ CREATE TABLE dbo.resultados_biopsia (
     sugerencias nvarchar(max) NOT NULL,
     fecha_llenado date NOT NULL,
     hora_llenado time(0) NOT NULL,
-    usuario_id nvarchar(36) NOT NULL,
+    usuario_id int NOT NULL,
     finalizado bit NOT NULL CONSTRAINT DF_pat_biopsia_finalizado DEFAULT 0,
     CONSTRAINT FK_pat_biopsia_estudio FOREIGN KEY (estudio_codigo) REFERENCES dbo.estudios(codigo),
     CONSTRAINT FK_pat_biopsia_usuario FOREIGN KEY (usuario_id) REFERENCES dbo.usuarios(id)
@@ -182,12 +213,12 @@ CREATE TABLE dbo.resultados_citologia (
     causa_insatisfactorio nvarchar(max) NOT NULL,
     diagnostico_clinico nvarchar(max) NOT NULL,
     bethesda nvarchar(max) NOT NULL CONSTRAINT DF_pat_citologia_bethesda DEFAULT N'[]',
-    flora_microbiana_id nvarchar(36) NOT NULL,
+    flora_microbiana_id int NOT NULL,
     diagnostico nvarchar(max) NOT NULL,
     sugerencias nvarchar(max) NOT NULL,
     fecha_llenado date NOT NULL,
     hora_llenado time(0) NOT NULL,
-    usuario_id nvarchar(36) NOT NULL,
+    usuario_id int NOT NULL,
     finalizado bit NOT NULL CONSTRAINT DF_pat_citologia_finalizado DEFAULT 0,
     CONSTRAINT FK_pat_citologia_estudio FOREIGN KEY (estudio_codigo) REFERENCES dbo.estudios(codigo),
     CONSTRAINT FK_pat_citologia_flora FOREIGN KEY (flora_microbiana_id) REFERENCES dbo.tipos_flora(id),

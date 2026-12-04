@@ -134,13 +134,18 @@ Los archivos SQL de ComprobantesDB se usan solo como referencia de estructura;
 no se importan sus rutas ni sus tablas. El esquema `TablasPatologia.sql` crea
 `PatologiaDB` y usa nombres físicos en español. Este script prepara tablas,
 pero no copia registros existentes desde MongoDB.
+Las ocho tablas con columna `id` usan `INT IDENTITY`; el backend SQL devuelve
+esas IDs como cadenas para conservar el contrato del frontend y MongoDB. El
+esquema anterior con UUID no se migra: para esta versión se requiere una base
+nueva.
 
 ### Preparar SQL Server en la computadora local
 
 1. Instale SQL Server y el controlador ODBC de Microsoft correspondiente
    (18 para SQL Server 2025; 17 para SQL Server 2012).
 2. Abra `backend/TablasPatologia.sql` en SQL Server Management Studio y
-   ejecútelo localmente. El script no elimina la base ni las tablas existentes.
+   ejecútelo localmente. El script no elimina tablas ni convierte IDs UUID
+   existentes; si detecta ese esquema anterior, se detiene y pide una base nueva.
 3. Desde la raíz del proyecto, instale las dependencias de SQL:
 
    ```powershell

@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -329,14 +328,34 @@ def _formatear_valor(valor: Any) -> Any:
     return valor
 
 
+COLUMNAS_ID_IDENTIDAD = {
+    "id",
+    "tipo_muestra_id",
+    "muestra_id",
+    "tarifa_id",
+    "centro_salud_id",
+    "usuario_id",
+    "flora_microbiana_id",
+}
+
+
+def _normalizar_identificadores(registro: dict[str, Any]) -> dict[str, Any]:
+    for columna in COLUMNAS_ID_IDENTIDAD:
+        if registro.get(columna) is not None:
+            registro[columna] = str(registro[columna])
+    return registro
+
+
 def _filas_a_diccionarios(cursor) -> list[dict[str, Any]]:
     columnas = [columna[0] for columna in cursor.description or []]
     salida = []
     for fila in cursor.fetchall():
-        registro = {
-            nombre: _formatear_valor(valor)
-            for nombre, valor in zip(columnas, fila)
-        }
+        registro = _normalizar_identificadores(
+            {
+                nombre: _formatear_valor(valor)
+                for nombre, valor in zip(columnas, fila)
+            }
+        )
         if isinstance(registro.get("bethesda"), str):
             try:
                 registro["bethesda"] = json.loads(registro["bethesda"])
@@ -360,15 +379,18 @@ def _ejecutar_sql_sincrono(
             if fila is None:
                 return None
             nombres = [columna[0] for columna in cursor.description or []]
-            registro = {
-                nombre: _formatear_valor(valor)
-                for nombre, valor in zip(nombres, fila)
-            }
+            registro = _normalizar_identificadores(
+                {
+                    nombre: _formatear_valor(valor)
+                    for nombre, valor in zip(nombres, fila)
+                }
+            )
             if isinstance(registro.get("bethesda"), str):
                 try:
                     registro["bethesda"] = json.loads(registro["bethesda"])
                 except json.JSONDecodeError:
                     registro["bethesda"] = []
+            conexion.commit()
             return registro
         if modo == "todos":
             return _filas_a_diccionarios(cursor)
@@ -506,10 +528,13 @@ def _parametro_entero(request: Request, nombre: str, predeterminado: int, minimo
     return valor
 
 
-def _crear_insert(tabla: str, datos: dict[str, Any]) -> tuple[str, tuple[Any, ...]]:
+def _crear_insert(
+    tabla: str, datos: dict[str, Any], devolver_id: bool = False
+) -> tuple[str, tuple[Any, ...]]:
     columnas = tuple(datos)
     consulta = (
         f"INSERT INTO dbo.{tabla} ({','.join(f'[{columna}]' for columna in columnas)}) "
+        f"{'OUTPUT INSERTED.id ' if devolver_id else ''}"
         f"VALUES ({','.join('?' for _ in columnas)})"
     )
     return consulta, tuple(datos[columna] for columna in columnas)
@@ -628,19 +653,19 @@ async def crear_usuario(
         "SELECT id FROM dbo.usuarios WHERE cu=?", (codigo_universitario,)
     ):
         raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
-    identificador = str(uuid.uuid4())
-    await ejecutar_cambio(
-        "INSERT INTO dbo.usuarios(id,email,nombre,rol,password_hash,cu) "
-        "VALUES(?,?,?,?,?,?)",
-        (
-            identificador,
-            correo,
-            usuario.nombre,
-            usuario.rol,
-            hash_password(usuario.password),
-            codigo_universitario,
-        ),
+    consulta, parametros = _crear_insert(
+        "usuarios",
+        {
+            "email": correo,
+            "nombre": usuario.nombre,
+            "rol": usuario.rol,
+            "password_hash": hash_password(usuario.password),
+            "cu": codigo_universitario,
+        },
+        devolver_id=True,
     )
+    insertado = await buscar_uno(consulta, parametros)
+    identificador = insertado["id"]
     fila = await buscar_uno(
         "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE id=?",
         (identificador,),
@@ -868,11 +893,10 @@ def registrar_rutas_catalogo(
             valores,
         ):
             raise HTTPException(status_code=400, detail=mensaje_duplicado)
-        datos["id"] = str(uuid.uuid4())
         columnas = {campo: datos[campo] for campo in campos_creacion}
-        columnas["id"] = datos["id"]
-        consulta, parametros = _crear_insert(tabla, columnas)
-        await ejecutar_cambio(consulta, parametros)
+        consulta, parametros = _crear_insert(tabla, columnas, devolver_id=True)
+        insertado = await buscar_uno(consulta, parametros)
+        datos["id"] = insertado["id"]
         return modelo_respuesta(**datos)
 
     async def actualizar(
@@ -1581,10 +1605,9 @@ async def inicializar_administrador():
     )
     if existente is None:
         await ejecutar_cambio(
-            "INSERT INTO dbo.usuarios(id,email,nombre,rol,password_hash) "
-            "VALUES(?,?,?,?,?)",
+            "INSERT INTO dbo.usuarios(email,nombre,rol,password_hash) "
+            "VALUES(?,?,?,?)",
             (
-                str(uuid.uuid4()),
                 CORREO_ADMIN,
                 NOMBRE_ADMIN,
                 "Administrador",
