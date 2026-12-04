@@ -34,6 +34,7 @@ dist
 /.replit
 /.replitignore
 /pyproject.toml
+/uv.lock
 /replit.md
 .env
 .env.*

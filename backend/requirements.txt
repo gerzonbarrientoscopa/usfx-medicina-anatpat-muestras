@@ -4,14 +4,14 @@ uvicorn[standard]==0.29.0
 
 # Pydantic and validation
 pydantic==2.6.4
-email-validator==2.1.1
+email-validator>=2.2.0
 
 # MongoDB async driver
 motor==3.3.2
 pymongo==4.6.2
 
 # Security
-PyJWT[crypto]==2.10.1
+PyJWT[crypto]>=2.10.1
 pwdlib[bcrypt]==0.2.1
 
 # Environment and config
@@ -27,5 +27,5 @@ idna==3.6
 certifi==2024.2.2
 
 # ASGI server dependencies
-h11==0.14.0
+h11==0.16.0
 click==8.1.7
