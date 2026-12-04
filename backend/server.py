@@ -21,9 +21,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 # ----------------------------- CONFIG -----------------------------
-# Selección del almacén: MongoDB por defecto; SQL solo mediante los módulos locales.
-MODO_BASE_DATOS = os.getenv("PATOLOGIA_BACKEND", "mongodb").lower()
-VERSION_SQL = os.getenv("PATOLOGIA_SQL_VERSION")
+# Este módulo es exclusivamente el backend MongoDB.
 DB_NAME = os.getenv("DB_NAME", "patologia_db")
 # JWT Configuration
 JWT_SECRET_KEY = os.environ["JWT_SECRET"]
@@ -35,15 +33,9 @@ ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
 ADMIN_NAME = os.environ["ADMIN_NAME"]
 
 # ----------------------------- DB -----------------------------
-if MODO_BASE_DATOS == "mongodb":
-    MONGO_URL = os.environ["MONGO_URL"]
-    client = AsyncIOMotorClient(MONGO_URL)
-    db = client[DB_NAME]
-else:
-    from backend.sql_adapter import BaseDatosSQL
-
-    db = BaseDatosSQL(VERSION_SQL or "2025")
-    client = db
+MONGO_URL = os.environ["MONGO_URL"]
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
 
 # ----------------------------- APP -----------------------------
 app = FastAPI()

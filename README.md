@@ -121,17 +121,19 @@ docker run -d -p 27017:27017 --name mongodb mongo:7.0
 
 ## SQL Server local (2025 y 2012)
 
-El proyecto conserva MongoDB y ofrece dos puntos de entrada SQL que comparten
-las rutas y los contratos de la API:
+El backend Mongo (`backend/server.py`) y los puntos de entrada SQL se ejecutan
+por separado. Si se inicia un backend SQL, no se necesita iniciar ni conectar
+MongoDB. Las dos entradas SQL consultan directamente las tablas de Patología,
+sin el adaptador Mongo/SQL:
 
 - SQL Server 2025: `backend/serverSQL.py` (ODBC Driver 18).
 - SQL Server 2012: `backend/serverSQL2012.py` (ODBC Driver 17).
 - Esquema propio de patología: `backend/TablasPatologia.sql`.
 
-Los archivos `serverSQL` y `Tablas.Sql` de referencia pertenecen a
-ComprobantesDB; no instale ese esquema en la base de patología. El esquema
-`TablasPatologia.sql` crea `PatologiaDB` y usa nombres físicos en español.
-Este script prepara tablas, pero no copia registros existentes desde MongoDB.
+Los archivos SQL de ComprobantesDB se usan solo como referencia de estructura;
+no se importan sus rutas ni sus tablas. El esquema `TablasPatologia.sql` crea
+`PatologiaDB` y usa nombres físicos en español. Este script prepara tablas,
+pero no copia registros existentes desde MongoDB.
 
 ### Preparar SQL Server en la computadora local
 
@@ -210,11 +212,11 @@ El acceso institucional SSO queda pendiente de un mecanismo verificable del
 proveedor (firma o token). La referencia adjunta solo comprueba el C.U. y una
 hora reciente; no se habilitará ese flujo sin autenticación real del emisor.
 
-Antes de conectar con la base local, ejecute las pruebas del adaptador (no
+Antes de conectar con la base local, ejecute las pruebas de contrato (no
 requieren ni abren una conexión SQL):
 
 ```powershell
-py -m unittest backend.test_sql_adapter
+py -m unittest backend.test_sql_contract
 ```
 
 ## 🐳 Comandos Docker Útiles

@@ -6,7 +6,6 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PATOLOGIA_BACKEND=sqlserver \
     PATOLOGIA_SQL_VERSION=${VERSION_SQL}
 
 WORKDIR /app
@@ -31,7 +30,7 @@ RUN apt-get update \
     && ACCEPT_EULA=Y apt-get install -y --no-install-recommends "$paquete_odbc" \
     && rm -rf /var/lib/apt/lists/*
 
-COPY backend/requirements.txt backend/requirements-sql.txt ./
+COPY backend/requirements-sql.txt ./
 RUN python -m pip install --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements-sql.txt
 
