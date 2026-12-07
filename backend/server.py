@@ -3,6 +3,7 @@ import logging
 import bcrypt
 import jwt
 import uuid
+import asyncio
 from jwt.exceptions import InvalidTokenError
 from dotenv import load_dotenv
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Response, Query, status
@@ -11,7 +12,7 @@ from starlette.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict, EmailStr
 from motor.motor_asyncio import AsyncIOMotorClient
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import List, Optional, Literal
 
 from fastapi import Request
@@ -1467,6 +1468,297 @@ async def finalizar_resultado_citologia(
 
 
 # ==================== REPORTES ESTADISTICA ====================
+def _obtener_rango_reporte(
+    periodo: str, desde: Optional[str], hasta: Optional[str]
+) -> tuple[date, date]:
+    if desde and hasta:
+        try:
+            inicio = date.fromisoformat(desde)
+            fin = date.fromisoformat(hasta)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Las fechas deben tener formato YYYY-MM-DD."
+            )
+        if fin < inicio:
+            raise HTTPException(
+                status_code=400,
+                detail="La fecha inicial no puede ser posterior a la fecha final.",
+            )
+        return inicio, fin
+    hoy = datetime.now(timezone.utc).date()
+    if periodo == "diario":
+        return hoy, hoy
+    if periodo == "semanal":
+        inicio = hoy - timedelta(days=hoy.weekday())
+        return inicio, inicio + timedelta(days=6)
+    if periodo == "mensual":
+        inicio = hoy.replace(day=1)
+        if inicio.month == 12:
+            siguiente = date(inicio.year + 1, 1, 1)
+        else:
+            siguiente = date(inicio.year, inicio.month + 1, 1)
+        return inicio, siguiente - timedelta(days=1)
+    if periodo == "rango":
+        raise HTTPException(
+            status_code=400, detail="Para el período rango se requieren desde y hasta."
+        )
+    raise HTTPException(status_code=400, detail="Período inválido.")
+
+
+@api.get("/reportes/registradores")
+async def listar_registradores_reporte(
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["rol"] not in ["Estadistica", "Administrador"]:
+        raise HTTPException(status_code=403, detail="No autorizado.")
+    usuarios_biopsia = await db.resultados_biopsia.distinct("usuario_id")
+    usuarios_citologia = await db.resultados_citologia.distinct("usuario_id")
+    identificadores = list(
+        {str(identificador) for identificador in usuarios_biopsia + usuarios_citologia if identificador}
+    )
+    if not identificadores:
+        return []
+    cursor = db.usuarios.find(
+        {"id": {"$in": identificadores}},
+        {"_id": 0, "id": 1, "nombre": 1, "rol": 1},
+    ).sort("nombre", 1)
+    return [usuario async for usuario in cursor]
+
+
+@api.get("/reportes")
+async def generar_reporte(
+    periodo: Literal["diario", "semanal", "mensual", "rango"] = "diario",
+    desde: Optional[str] = None,
+    hasta: Optional[str] = None,
+    centro_salud_id: Optional[str] = None,
+    tipo_estudio: Optional[Literal["Biopsia", "Citologia"]] = None,
+    registrador_id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["rol"] not in ["Estadistica", "Administrador"]:
+        raise HTTPException(status_code=403, detail="No autorizado.")
+    inicio, fin = _obtener_rango_reporte(periodo, desde, hasta)
+    centro_seleccionado = (
+        await db.centros_salud.find_one(
+            {"id": centro_salud_id}, {"_id": 0, "nombre": 1}
+        )
+        if centro_salud_id
+        else None
+    )
+    nombre_centro = (
+        centro_seleccionado.get("nombre")
+        if centro_seleccionado
+        else ("Todos los centros de salud" if not centro_salud_id else centro_salud_id)
+    )
+    filtro_estudios: dict = {
+        "fecha_recepcion": {
+            "$gte": inicio.isoformat(),
+            "$lte": fin.isoformat(),
+        }
+    }
+    if centro_salud_id:
+        filtro_estudios["centro_salud_id"] = centro_salud_id
+    if tipo_estudio:
+        filtro_estudios["tipo_estudio"] = tipo_estudio
+    if registrador_id:
+        condiciones_resultado = {"usuario_id": registrador_id}
+        codigos_biopsia, codigos_citologia = await asyncio.gather(
+            db.resultados_biopsia.distinct(
+                "estudio_codigo", condiciones_resultado
+            ),
+            db.resultados_citologia.distinct(
+                "estudio_codigo", condiciones_resultado
+            ),
+        )
+        codigos = codigos_biopsia + codigos_citologia
+        if not codigos:
+            return _respuesta_reporte_vacia(
+                inicio,
+                fin,
+                centro_salud_id,
+                nombre_centro,
+                tipo_estudio,
+                registrador_id,
+            )
+        filtro_estudios["codigo"] = {"$in": codigos}
+
+    estudios = await db.estudios.find(
+        filtro_estudios, {"_id": 0}
+    ).sort([("fecha_recepcion", 1), ("codigo", 1)]).to_list(None)
+    codigos_estudios = [estudio["codigo"] for estudio in estudios]
+    if not codigos_estudios:
+        return _respuesta_reporte_vacia(
+            inicio,
+            fin,
+            centro_salud_id,
+            nombre_centro,
+            tipo_estudio,
+            registrador_id,
+        )
+
+    async def cargar_mapa(
+        coleccion, campo: str, valores: list, proyeccion: dict
+    ):
+        unicos = list({str(valor) for valor in valores if valor is not None})
+        if not unicos:
+            return {}
+        registros = await coleccion.find(
+            {campo: {"$in": unicos}}, {"_id": 0, **proyeccion}
+        ).to_list(None)
+        return {str(registro[campo]): registro for registro in registros}
+
+    resultados_biopsia, resultados_citologia = await asyncio.gather(
+        db.resultados_biopsia.find(
+            {"estudio_codigo": {"$in": codigos_estudios}},
+            {"_id": 0, "estudio_codigo": 1, "usuario_id": 1, "finalizado": 1},
+        ).to_list(None),
+        db.resultados_citologia.find(
+            {"estudio_codigo": {"$in": codigos_estudios}},
+            {"_id": 0, "estudio_codigo": 1, "usuario_id": 1, "finalizado": 1},
+        ).to_list(None),
+    )
+    resultados_por_codigo = {
+        str(resultado["estudio_codigo"]): resultado
+        for resultado in resultados_biopsia + resultados_citologia
+    }
+    pacientes, muestras, tarifas, centros, usuarios = await asyncio.gather(
+        cargar_mapa(
+            db.pacientes,
+            "ci",
+            [estudio.get("paciente_ci") for estudio in estudios],
+            {
+                "ci": 1,
+                "apellido_paterno": 1,
+                "apellido_materno": 1,
+                "nombres": 1,
+            },
+        ),
+        cargar_mapa(
+            db.muestras,
+            "id",
+            [estudio.get("muestra_id") for estudio in estudios],
+            {"id": 1, "nombre": 1},
+        ),
+        cargar_mapa(
+            db.tarifas,
+            "id",
+            [estudio.get("tarifa_id") for estudio in estudios],
+            {"id": 1, "precio": 1},
+        ),
+        cargar_mapa(
+            db.centros_salud,
+            "id",
+            [estudio.get("centro_salud_id") for estudio in estudios],
+            {"id": 1, "nombre": 1},
+        ),
+        cargar_mapa(
+            db.usuarios,
+            "id",
+            [
+                resultado.get("usuario_id")
+                for resultado in resultados_por_codigo.values()
+            ],
+            {"id": 1, "nombre": 1},
+        ),
+    )
+    registros = []
+    for estudio in estudios:
+        paciente = pacientes.get(str(estudio.get("paciente_ci")), {})
+        muestra = muestras.get(str(estudio.get("muestra_id")), {})
+        tarifa = tarifas.get(str(estudio.get("tarifa_id")), {})
+        centro = centros.get(str(estudio.get("centro_salud_id")), {})
+        resultado = resultados_por_codigo.get(str(estudio["codigo"]), {})
+        usuario = usuarios.get(str(resultado.get("usuario_id")), {})
+        cantidad = int(estudio.get("cantidad", 1) or 1)
+        precio = float(tarifa.get("precio", 0) or 0)
+        nombre_paciente = " ".join(
+            parte
+            for parte in (
+                paciente.get("apellido_paterno"),
+                paciente.get("apellido_materno"),
+                paciente.get("nombres"),
+            )
+            if parte
+        )
+        registros.append(
+            {
+                "codigo": estudio["codigo"],
+                "tipo_estudio": estudio["tipo_estudio"],
+                "fecha_recepcion": estudio.get("fecha_recepcion"),
+                "paciente": nombre_paciente or "N/A",
+                "muestra": muestra.get("nombre") or "N/A",
+                "centro_salud": centro.get("nombre") or "N/A",
+                "cod_factura_centro": estudio.get("cod_factura_centro", ""),
+                "cantidad": cantidad,
+                "precio_unitario": precio,
+                "total": cantidad * precio,
+                "registrador_id": (
+                    str(resultado["usuario_id"])
+                    if resultado.get("usuario_id") is not None
+                    else None
+                ),
+                "registrador_nombre": usuario.get("nombre"),
+                "resultado_finalizado": bool(resultado.get("finalizado", False)),
+            }
+        )
+    citologias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Citologia"
+    ]
+    biopsias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Biopsia"
+    ]
+    return {
+        "desde": inicio.isoformat(),
+        "hasta": fin.isoformat(),
+        "centro_salud_id": centro_salud_id,
+        "centro_salud_nombre": nombre_centro,
+        "tipo_estudio": tipo_estudio,
+        "registrador_id": registrador_id,
+        "estudios": registros,
+        "citologias": citologias,
+        "biopsias": biopsias,
+        "totales": _calcular_totales_reporte(registros),
+    }
+
+
+def _calcular_totales_reporte(registros: list[dict]) -> dict:
+    citologias = [registro for registro in registros if registro["tipo_estudio"] == "Citologia"]
+    biopsias = [registro for registro in registros if registro["tipo_estudio"] == "Biopsia"]
+    return {
+        "estudios": len(registros),
+        "citologias": len(citologias),
+        "biopsias": len(biopsias),
+        "cantidad": sum(registro["cantidad"] for registro in registros),
+        "monto": round(sum(registro["total"] for registro in registros), 2),
+        "monto_citologias": round(
+            sum(registro["total"] for registro in citologias), 2
+        ),
+        "monto_biopsias": round(sum(registro["total"] for registro in biopsias), 2),
+    }
+
+
+def _respuesta_reporte_vacia(
+    inicio: date,
+    fin: date,
+    centro_salud_id: Optional[str],
+    centro_salud_nombre: str,
+    tipo_estudio: Optional[str],
+    registrador_id: Optional[str],
+) -> dict:
+    return {
+        "desde": inicio.isoformat(),
+        "hasta": fin.isoformat(),
+        "centro_salud_id": centro_salud_id,
+        "centro_salud_nombre": centro_salud_nombre,
+        "tipo_estudio": tipo_estudio,
+        "registrador_id": registrador_id,
+        "estudios": [],
+        "citologias": [],
+        "biopsias": [],
+        "totales": _calcular_totales_reporte([]),
+    }
+
+
 @api.get("/reportes/estadistica")
 async def reporte_estadistica(
     filtro: str,

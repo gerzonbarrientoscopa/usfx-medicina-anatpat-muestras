@@ -17,7 +17,7 @@ import { DiagnosticosPage } from '@/pages/admin/DiagnosticosPage';
 import { BethesdaPage } from '@/pages/admin/BethesdaPage';
 import { RecepcionPage } from '@/pages/recepcionista/RecepcionPage';
 import { ResultadosPage } from '@/pages/medico/ResultadosPage';
-import { ReporteSeguros } from '@/pages/estadistica/ReporteSeguros';
+import PaginaReportes from '@/pages/estadistica/ReportesPage';
  
 
 export function AppRoutes() {
@@ -144,7 +144,7 @@ export function AppRoutes() {
           path="estadistica"
           element={
             <ProtectedRoute roles={["Estadistica", "Administrador"]}>
-              <ReporteSeguros />
+              <PaginaReportes />
             </ProtectedRoute>
           }
         />

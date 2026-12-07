@@ -1514,6 +1514,200 @@ async def finalizar_resultado_citologia(
     return ResultadoCitologia(**resultado)
 
 
+def _obtener_rango_reporte(
+    periodo: str, desde: Optional[str], hasta: Optional[str]
+) -> tuple[date, date]:
+    if desde and hasta:
+        try:
+            inicio = date.fromisoformat(desde)
+            fin = date.fromisoformat(hasta)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Las fechas deben tener formato YYYY-MM-DD."
+            )
+        if fin < inicio:
+            raise HTTPException(
+                status_code=400,
+                detail="La fecha inicial no puede ser posterior a la fecha final.",
+            )
+        return inicio, fin
+    hoy = datetime.now(timezone.utc).date()
+    if periodo == "diario":
+        return hoy, hoy
+    if periodo == "semanal":
+        inicio = hoy - timedelta(days=hoy.weekday())
+        return inicio, inicio + timedelta(days=6)
+    if periodo == "mensual":
+        inicio = hoy.replace(day=1)
+        if inicio.month == 12:
+            siguiente = date(inicio.year + 1, 1, 1)
+        else:
+            siguiente = date(inicio.year, inicio.month + 1, 1)
+        return inicio, siguiente - timedelta(days=1)
+    if periodo == "rango":
+        raise HTTPException(
+            status_code=400, detail="Para el período rango se requieren desde y hasta."
+        )
+    raise HTTPException(status_code=400, detail="Período inválido.")
+
+
+def _calcular_totales_reporte(registros: list[dict]) -> dict:
+    citologias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Citologia"
+    ]
+    biopsias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Biopsia"
+    ]
+    return {
+        "estudios": len(registros),
+        "citologias": len(citologias),
+        "biopsias": len(biopsias),
+        "cantidad": sum(registro["cantidad"] for registro in registros),
+        "monto": round(sum(registro["total"] for registro in registros), 2),
+        "monto_citologias": round(
+            sum(registro["total"] for registro in citologias), 2
+        ),
+        "monto_biopsias": round(sum(registro["total"] for registro in biopsias), 2),
+    }
+
+
+@api.get("/reportes/registradores")
+async def listar_registradores_reporte(
+    actual: dict = Depends(obtener_usuario_actual),
+):
+    if actual["rol"] not in {"Estadistica", "Administrador"}:
+        raise HTTPException(status_code=403, detail="No autorizado.")
+    return await buscar_todos(
+        "SELECT DISTINCT u.id,u.nombre,u.rol FROM dbo.usuarios u "
+        "INNER JOIN ("
+        "SELECT usuario_id FROM dbo.resultados_biopsia "
+        "UNION SELECT usuario_id FROM dbo.resultados_citologia"
+        ") r ON r.usuario_id=u.id ORDER BY u.nombre",
+        (),
+    )
+
+
+@api.get("/reportes")
+async def generar_reporte(
+    periodo: Literal["diario", "semanal", "mensual", "rango"] = "diario",
+    desde: Optional[str] = None,
+    hasta: Optional[str] = None,
+    centro_salud_id: Optional[str] = None,
+    tipo_estudio: Optional[Literal["Biopsia", "Citologia"]] = None,
+    registrador_id: Optional[str] = None,
+    actual: dict = Depends(obtener_usuario_actual),
+):
+    if actual["rol"] not in {"Estadistica", "Administrador"}:
+        raise HTTPException(status_code=403, detail="No autorizado.")
+    inicio, fin = _obtener_rango_reporte(periodo, desde, hasta)
+    condiciones = ["e.fecha_recepcion BETWEEN ? AND ?"]
+    parametros: list[Any] = [inicio.isoformat(), fin.isoformat()]
+    if centro_salud_id:
+        try:
+            centro_id_sql = int(centro_salud_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Centro de salud inválido.")
+        condiciones.append("e.centro_salud_id=?")
+        parametros.append(centro_id_sql)
+    if tipo_estudio:
+        condiciones.append("e.tipo_estudio=?")
+        parametros.append(tipo_estudio)
+    if registrador_id:
+        try:
+            registrador_id_sql = int(registrador_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Registrador inválido.")
+        condiciones.append("u.id=?")
+        parametros.append(registrador_id_sql)
+    filas = await buscar_todos(
+        "SELECT e.codigo,e.tipo_estudio,e.fecha_recepcion,e.cod_factura_centro,"
+        "e.cantidad,COALESCE(t.precio,0) AS precio_unitario,"
+        "p.apellido_paterno,p.apellido_materno,p.nombres,"
+        "m.nombre AS nombre_muestra,c.nombre AS centro_salud,"
+        "u.id AS registrador_id,u.nombre AS registrador_nombre,"
+        "CASE WHEN rb.estudio_codigo IS NULL AND rc.estudio_codigo IS NULL "
+        "THEN 0 ELSE COALESCE(rb.finalizado,rc.finalizado,0) END "
+        "AS resultado_finalizado "
+        "FROM dbo.estudios e "
+        "LEFT JOIN dbo.pacientes p ON p.ci=e.paciente_ci "
+        "LEFT JOIN dbo.muestras m ON m.id=e.muestra_id "
+        "LEFT JOIN dbo.tarifas t ON t.id=e.tarifa_id "
+        "LEFT JOIN dbo.centros_salud c ON c.id=e.centro_salud_id "
+        "LEFT JOIN dbo.resultados_biopsia rb "
+        "ON rb.estudio_codigo=e.codigo AND e.tipo_estudio=N'Biopsia' "
+        "LEFT JOIN dbo.resultados_citologia rc "
+        "ON rc.estudio_codigo=e.codigo AND e.tipo_estudio=N'Citologia' "
+        "LEFT JOIN dbo.usuarios u ON u.id=COALESCE(rb.usuario_id,rc.usuario_id) "
+        "WHERE "
+        + " AND ".join(condiciones)
+        + " ORDER BY e.fecha_recepcion,e.codigo",
+        tuple(parametros),
+    )
+    centro = (
+        await buscar_uno(
+            "SELECT nombre FROM dbo.centros_salud WHERE id=?",
+            (int(centro_salud_id),),
+        )
+        if centro_salud_id
+        else None
+    )
+    registros = []
+    for fila in filas:
+        cantidad = int(fila.get("cantidad") or 1)
+        precio = float(fila.get("precio_unitario") or 0)
+        nombre_paciente = " ".join(
+            parte
+            for parte in (
+                fila.get("apellido_paterno"),
+                fila.get("apellido_materno"),
+                fila.get("nombres"),
+            )
+            if parte
+        )
+        identificador_registrador = fila.get("registrador_id")
+        registros.append(
+            {
+                "codigo": fila["codigo"],
+                "tipo_estudio": fila["tipo_estudio"],
+                "fecha_recepcion": fila["fecha_recepcion"],
+                "paciente": nombre_paciente or "N/A",
+                "muestra": fila.get("nombre_muestra") or "N/A",
+                "centro_salud": fila.get("centro_salud") or "N/A",
+                "cod_factura_centro": fila.get("cod_factura_centro") or "",
+                "cantidad": cantidad,
+                "precio_unitario": precio,
+                "total": cantidad * precio,
+                "registrador_id": (
+                    str(identificador_registrador)
+                    if identificador_registrador is not None
+                    else None
+                ),
+                "registrador_nombre": fila.get("registrador_nombre"),
+                "resultado_finalizado": bool(fila.get("resultado_finalizado")),
+            }
+        )
+    citologias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Citologia"
+    ]
+    biopsias = [
+        registro for registro in registros if registro["tipo_estudio"] == "Biopsia"
+    ]
+    return {
+        "desde": inicio.isoformat(),
+        "hasta": fin.isoformat(),
+        "centro_salud_id": centro_salud_id,
+        "centro_salud_nombre": centro.get("nombre")
+        if centro
+        else ("Todos los centros de salud" if not centro_salud_id else centro_salud_id),
+        "tipo_estudio": tipo_estudio,
+        "registrador_id": registrador_id,
+        "estudios": registros,
+        "citologias": citologias,
+        "biopsias": biopsias,
+        "totales": _calcular_totales_reporte(registros),
+    }
+
+
 @api.get("/reportes/estadistica")
 async def reporte_estadistica(
     filtro: str,

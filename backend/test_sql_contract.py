@@ -1,7 +1,9 @@
 import ast
 import os
 import unittest
+from datetime import date
 from pathlib import Path
+from fastapi import HTTPException
 
 os.environ.setdefault("JWT_SECRET", "valor-de-prueba-no-secreto")
 os.environ.setdefault("ADMIN_EMAIL", "admin@example.invalid")
@@ -54,6 +56,43 @@ class PruebasContratoSQL(unittest.TestCase):
                 "requestBody",
                 esquema["paths"]["/api/tarifas/{tarifa_id}"]["put"],
             )
+
+    def test_reportes_tienen_las_mismas_rutas_y_filtros_en_backends_sql(self):
+        for backend in (serverSQL, serverSQL2012):
+            esquema = backend.app.openapi()
+            self.assertIn("/api/reportes", esquema["paths"])
+            self.assertIn("/api/reportes/registradores", esquema["paths"])
+            parametros = {
+                parametro["name"]
+                for parametro in esquema["paths"]["/api/reportes"]["get"][
+                    "parameters"
+                ]
+            }
+            self.assertTrue(
+                {
+                    "periodo",
+                    "desde",
+                    "hasta",
+                    "centro_salud_id",
+                    "tipo_estudio",
+                    "registrador_id",
+                }.issubset(parametros)
+            )
+
+    def test_rango_de_fechas_del_reporte_valida_entradas(self):
+        for backend in (serverSQL, serverSQL2012):
+            self.assertEqual(
+                backend._obtener_rango_reporte(
+                    "rango", "2026-12-01", "2026-12-07"
+                ),
+                (date(2026, 12, 1), date(2026, 12, 7)),
+            )
+            with self.assertRaises(HTTPException):
+                backend._obtener_rango_reporte(
+                    "rango", "2026-12-08", "2026-12-07"
+                )
+            with self.assertRaises(HTTPException):
+                backend._obtener_rango_reporte("rango", None, None)
 
     def test_backends_sql_autonomos_no_importan_otros_backends(self):
         self.assertFalse((RAIZ_PROYECTO / "backend" / "server_sql_core.py").exists())
