@@ -130,10 +130,9 @@ sin el adaptador Mongo/SQL:
 - SQL Server 2012: `backend/serverSQL2012.py` (ODBC Driver 17).
 - Esquema propio de patología: `backend/TablasPatologia.sql`.
 
-Los archivos SQL de ComprobantesDB se usan solo como referencia de estructura;
-no se importan sus rutas ni sus tablas. El esquema `TablasPatologia.sql` crea
-`PatologiaDB` y usa nombres físicos en español. Este script prepara tablas,
-pero no copia registros existentes desde MongoDB.
+El esquema `TablasPatologia.sql` crea `PatologiaDB` y usa nombres físicos en
+español. Este script prepara las tablas, pero no copia registros existentes
+desde MongoDB.
 Las ocho tablas con columna `id` usan `INT IDENTITY`; el backend SQL devuelve
 esas IDs como cadenas para conservar el contrato del frontend y MongoDB. El
 esquema anterior con UUID no se migra: para esta versión se requiere una base
