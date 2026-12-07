@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { Search, Printer } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { calcularEdad } from "@/lib/utils";
+import { imprimirResultado } from "@/components/ResultadoPrint";
 
 const INITIAL_BIOPSIA = {
   diagnostico_clinico: "",
@@ -307,58 +308,32 @@ export const ResultadosPage = () => {
     if (!estudio) return;
     const { paciente, muestra, centro_salud } = estudio;
     const est = estudio.estudio;
-    const edad = calcularEdad(paciente.fecha_nacimiento);
-    const nombrePaciente =
-      `${paciente.apellido_paterno} ${paciente.apellido_materno} ${paciente.nombres}`.toUpperCase();
     const hoy = formatFechaLarga(new Date().toISOString().split("T")[0]);
 
-    let contenido = "";
+    const datosResultado = {
+      tipoEstudio,
+      codigo: est.codigo,
+      paciente,
+      edad: `${calcularEdad(paciente.fecha_nacimiento)} años`,
+      solicitante: est.medico_solicitante,
+      fechaRecepcion: formatFechaLarga(est.fecha_recepcion),
+      fechaInforme: hoy,
+      procedencia: centro_salud?.nombre || "",
+      material: muestra?.nombre || "",
+      ...(tipoEstudio === "Biopsia"
+        ? formBiopsia
+        : {
+            ...formCitologia,
+            resultadoMuestra: formCitologia.resultado_muestra,
+            causaInsatisfactorio: formCitologia.causa_insatisfactorio,
+            datosClinicosValue: formCitologia.diagnostico_clinico,
+            bethesdaOpciones: bethesda,
+            bethesdaSeleccionados: formCitologia.bethesda,
+            tiposFlora,
+          }),
+    };
 
-    if (tipoEstudio === "Biopsia") {
-      contenido = generarBiopsiaHTML({
-        codigo: est.codigo,
-        nombrePaciente,
-        sexo: paciente.sexo,
-        edad,
-        solicitante: est.medico_solicitante,
-        fecha: est.fecha_recepcion,
-        procedencia: centro_salud?.nombre || "",
-        material: muestra?.nombre || "",
-        diagnostico_clinico: formBiopsia.diagnostico_clinico,
-        examen_macroscopico: formBiopsia.examen_macroscopico,
-        examen_microscopico: formBiopsia.examen_microscopico,
-        diagnostico: formBiopsia.diagnostico,
-        hoy,
-      });
-    } else {
-      const floraNombre =
-        tiposFlora.find(
-          (f) => f.id === formCitologia.flora_microbiana_id,
-        )?.tipo || "";
-      contenido = generarCitologiaHTML({
-        codigo: est.codigo,
-        nombrePaciente,
-        edad,
-        solicitante: est.medico_solicitante,
-        procedencia: centro_salud?.nombre || "",
-        fechaRecepcion: formatFechaLarga(est.fecha_recepcion),
-        fechaInforme: hoy,
-        resultadoMuestra: formCitologia.resultado_muestra,
-        causaInsatisfactorio: formCitologia.causa_insatisfactorio,
-        datosClinicosValue: formCitologia.diagnostico_clinico,
-        bethesdaSeleccionados: formCitologia.bethesda,
-        bethesdaOpciones: bethesda,
-        floraMicrobiana: floraNombre,
-        diagnostico: formCitologia.diagnostico,
-        sugerencias: formCitologia.sugerencias,
-      });
-    }
-
-    const printWindow = window.open("", "_blank");
-    printWindow.document.write(contenido);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => printWindow.print(), 500);
+    imprimirResultado(datosResultado);
   };
 
   return (
@@ -843,208 +818,3 @@ export const ResultadosPage = () => {
     </div>
   );
 };
-
-function generarBiopsiaHTML({
-  codigo,
-  nombrePaciente,
-  sexo,
-  edad,
-  solicitante,
-  fecha,
-  procedencia,
-  material,
-  diagnostico_clinico,
-  examen_macroscopico,
-  examen_microscopico,
-  diagnostico,
-  hoy,
-}) {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Examen Anatomopatologico - ${codigo}</title>
-<style>
-  @page { size: letter; margin: 20mm 18mm 20mm 18mm; }
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body { font-family: 'Times New Roman', serif; font-size: 12pt; color: #000; }
-  .page { width: 100%; max-width: 720px; margin: 0 auto; }
-  .header { text-align: center; margin-bottom: 6px; }
-  .header-row { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 4px; }
-  .header h2 { font-family: 'Times New Roman', serif; font-size: 14pt; font-style: italic; margin: 0; }
-  .header h3 { font-size: 11pt; font-weight: bold; margin: 2px 0; }
-  .title-bar { background: #9ca3af; color: #000; text-align: center; font-weight: bold; font-size: 13pt; padding: 4px 0; margin: 8px 0; letter-spacing: 1px; }
-  .codigo-row { text-align: right; font-weight: bold; font-size: 12pt; margin-bottom: 6px; }
-  .codigo-row span { border: 1px solid #000; padding: 2px 10px; }
-  .info-table { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
-  .info-table td { padding: 3px 4px; font-size: 11pt; }
-  .info-table .lbl { font-weight: bold; width: 130px; white-space: nowrap; }
-  .info-table .val { border-bottom: 1px solid #000; }
-  .separator { border-top: 1px solid #000; margin: 6px 0; }
-  .campo-table { width: 100%; border-collapse: collapse; }
-  .campo-table td { padding: 4px 6px; vertical-align: top; font-size: 11pt; border: 1px solid #666; }
-  .campo-table .campo-lbl { font-weight: bold; width: 180px; background: #f3f4f6; text-align: left; }
-  .campo-table .campo-val { text-align: justify; }
-  .footer { margin-top: 50px; display: flex; justify-content: space-between; align-items: flex-end; }
-  .firma { text-align: center; font-size: 10pt; }
-  .firma-linea { border-top: 1px solid #000; width: 200px; margin: 0 auto 4px; }
-  .fecha-lugar { font-size: 11pt; }
-  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
-</style></head><body>
-<div class="page">
-  <div class="header">
-    <h2>Universidad Mayor, Real y Pontificia de</h2>
-    <h2>San Francisco Xavier de Chuquisaca</h2>
-    <h3>FACULTAD DE MEDICINA</h3>
-    <h3>INSTITUTO DE ANATOMIA PATOLOGICA</h3>
-  </div>
-  <div class="title-bar">EXAMEN ANATOMOPATOLOGICO</div>
-  <div class="codigo-row">CODIGO &nbsp; <span>${codigo}</span></div>
-  <table class="info-table">
-    <tr>
-      <td class="lbl">PACIENTE:</td><td class="val">${nombrePaciente}</td>
-      <td class="lbl" style="width:50px">SEXO:</td><td class="val" style="width:80px">${sexo}</td>
-      <td class="lbl" style="width:50px">EDAD:</td><td class="val" style="width:40px; text-align:center">${edad}</td>
-    </tr>
-    <tr>
-      <td class="lbl">SOLICITANTE Dr.(a):</td><td class="val">${(solicitante || "").toUpperCase()}</td>
-      <td class="lbl" style="width:50px">FECHA:</td><td class="val" colspan="3">${fecha}</td>
-    </tr>
-    <tr>
-      <td class="lbl">PROCEDENCIA:</td><td class="val" colspan="5">${(procedencia || "").toUpperCase()}</td>
-    </tr>
-  </table>
-  <div class="separator"></div>
-  <table class="campo-table">
-    <tr><td class="campo-lbl">MATERIAL<br>(Naturaleza de la muestra)</td><td class="campo-val">${(material || "").toUpperCase()}</td></tr>
-    <tr><td class="campo-lbl">DIAGNOSTICO CLINICO:</td><td class="campo-val">${diagnostico_clinico || ""}</td></tr>
-    <tr><td class="campo-lbl">EXAMEN MACROSCOPICO:</td><td class="campo-val">${examen_macroscopico || ""}</td></tr>
-    <tr><td class="campo-lbl">EXAMEN MICROSCOPICO:</td><td class="campo-val">${examen_microscopico || ""}</td></tr>
-    <tr><td class="campo-lbl">DIAGNOSTICO:</td><td class="campo-val" style="font-weight:bold">${diagnostico || ""}</td></tr>
-  </table>
-  <div class="footer">
-    <div class="firma">
-      <div class="firma-linea"></div>
-      <strong>Medico Patologo</strong><br>
-      Instituto de Anatomia Patologica<br>
-      U.S.F.X.CH.
-    </div>
-    <div class="fecha-lugar">Sucre, &nbsp; ${hoy}</div>
-  </div>
-</div>
-</body></html>`;
-}
-
-function generarCitologiaHTML({
-  codigo,
-  nombrePaciente,
-  edad,
-  solicitante,
-  procedencia,
-  fechaRecepcion,
-  fechaInforme,
-  resultadoMuestra,
-  causaInsatisfactorio,
-  datosClinicosValue,
-  bethesdaSeleccionados,
-  bethesdaOpciones,
-  floraMicrobiana,
-  diagnostico,
-  sugerencias,
-}) {
-  const bethesdaMap = {};
-  bethesdaOpciones.forEach((b) => {
-    bethesdaMap[b.id] = b.tipo;
-  });
-
-  const cols = 4;
-  let bethesdaHTML =
-    '<table style="width:100%;border-collapse:collapse;border:1px solid #000;margin:8px 0;">';
-  bethesdaHTML +=
-    '<tr><td colspan="' +
-    cols +
-    '" style="text-align:center;font-weight:bold;padding:4px;border-bottom:1px solid #000;font-size:12pt;">BETHESDA</td></tr>';
-  for (let i = 0; i < bethesdaOpciones.length; i += cols) {
-    bethesdaHTML += "<tr>";
-    for (let j = 0; j < cols; j++) {
-      const item = bethesdaOpciones[i + j];
-      if (item) {
-        const checked = bethesdaSeleccionados.includes(item.id);
-        bethesdaHTML +=
-          '<td style="padding:3px 6px;font-size:10pt;border:1px solid #ccc;">' +
-          item.tipo +
-          ' <span style="border:1px solid #000;display:inline-block;width:14px;height:14px;text-align:center;font-weight:bold;line-height:14px;vertical-align:middle;">' +
-          (checked ? "X" : "&nbsp;") +
-          "</span></td>";
-      } else {
-        bethesdaHTML += '<td style="border:1px solid #ccc;"></td>';
-      }
-    }
-    bethesdaHTML += "</tr>";
-  }
-  bethesdaHTML += "</table>";
-
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Examen Citopatologico - ${codigo}</title>
-<style>
-  @page { size: letter; margin: 20mm 18mm 20mm 18mm; }
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body { font-family: 'Times New Roman', serif; font-size: 12pt; color: #000; }
-  .page { width: 100%; max-width: 720px; margin: 0 auto; }
-  .header { text-align: center; margin-bottom: 6px; }
-  .header h3 { font-size: 11pt; font-weight: bold; margin: 2px 0; }
-  .title-bar { background: #9ca3af; color: #000; text-align: center; font-weight: bold; font-size: 12pt; padding: 3px 0; margin: 6px 0; }
-  .info-table { width: 100%; border-collapse: collapse; margin-bottom: 2px; }
-  .info-table td { padding: 3px 4px; font-size: 11pt; }
-  .info-table .lbl { font-weight: bold; white-space: nowrap; }
-  .info-table .val { border-bottom: 1px solid #000; }
-  .registro-box { border: 1px solid #000; padding: 2px 8px; font-weight: bold; }
-  .campo-row { margin: 6px 0; }
-  .campo-row .lbl { font-weight: bold; font-size: 11pt; }
-  .campo-box { border: 1px solid #000; padding: 6px 8px; min-height: 40px; font-size: 11pt; margin-top: 2px; text-align: justify; }
-  .footer { margin-top: 40px; text-align: center; }
-  .firma { text-align: center; font-size: 10pt; }
-  .firma-linea { border-top: 1px solid #000; width: 200px; margin: 0 auto 4px; }
-  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
-</style></head><body>
-<div class="page">
-  <div class="header">
-    <h3>UNIVERSIDAD MAYOR, REAL PONTIFICIA DE SAN FRANCISCO XAVIER DE CHUQUISACA</h3>
-    <h3>INSTITUTO DE ANATOMIA PATOLOGICA</h3>
-  </div>
-  <div class="title-bar">EXAMEN CITOPATOLOGICO</div>
-  <table class="info-table">
-    <tr>
-      <td class="lbl">PACIENTE:</td><td class="val">${nombrePaciente}</td>
-      <td style="width:30px; text-align:center">${edad}</td>
-      <td class="lbl">REGISTRO:</td><td><span class="registro-box">${codigo}</span></td>
-    </tr>
-    <tr>
-      <td class="lbl">Solicitante Dr.(a):</td><td class="val">${(solicitante || "").toUpperCase()}</td>
-      <td></td>
-      <td class="lbl">Procedencia:</td><td class="val">${(procedencia || "").toUpperCase()}</td>
-    </tr>
-    <tr>
-      <td class="lbl">RECEPCION:</td><td class="val">${fechaRecepcion}</td>
-      <td></td>
-      <td class="lbl">FECHA INFORME:</td><td class="val">${fechaInforme}</td>
-    </tr>
-    <tr>
-      <td class="lbl">MUESTRA:</td><td class="val">${resultadoMuestra === "Satisfactorio" ? "SATISFACTORIA" : "INSATISFACTORIA"}</td>
-      <td></td>
-      <td class="lbl">CAUSA:</td><td class="val">${causaInsatisfactorio || ""}</td>
-    </tr>
-  </table>
-  <div class="campo-row"><span class="lbl">DATOS CLINICOS:</span></div>
-  <div class="campo-box">${datosClinicosValue || ""}</div>
-  ${bethesdaHTML}
-  <table class="info-table"><tr><td class="lbl">FLORA MICROBIANA:</td><td class="val">${(floraMicrobiana || "").toUpperCase()}</td></tr></table>
-  <div class="campo-row" style="margin-top:8px"><span class="lbl">RESULTADO:</span></div>
-  <div class="campo-box">${diagnostico || ""}</div>
-  <div class="campo-row" style="margin-top:6px"><span class="lbl">SUGERENCIA:</span></div>
-  <div class="campo-box" style="min-height:30px">${sugerencias || ""}</div>
-  <div class="footer">
-    <div class="firma">
-      <div class="firma-linea"></div>
-      <strong>Citotecnologo(a)</strong><br>
-      Instituto Anatomia Patologica
-    </div>
-  </div>
-</div>
-</body></html>`;
-}
