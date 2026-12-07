@@ -4,6 +4,7 @@ import bcrypt
 import jwt
 import uuid
 import asyncio
+from ipaddress import ip_address, ip_network
 from jwt.exceptions import InvalidTokenError
 from dotenv import load_dotenv
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Response, Query, status
@@ -81,6 +82,13 @@ class LoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     token: str
     usuario: UserPublic
+
+
+class SSOLoginRequest(BaseModel):
+    cu: str = Field(min_length=1, max_length=128)
+    hu: int = Field(ge=0, le=86399)
+    nu: Optional[str] = Field(default=None, max_length=256)
+    iu: Optional[str] = Field(default=None, max_length=256)
 
 
 class TipoMuestraBase(BaseModel):
@@ -312,7 +320,12 @@ async def obtener_pagina(
     return crear_respuesta_paginada(elementos, total, pag, tam)
 
 
-def create_access_token(user_id: str, email: str, rol: str) -> str:
+def create_access_token(
+    user_id: str,
+    email: str,
+    rol: str,
+    metodo_autenticacion: Optional[str] = None,
+) -> str:
     payload = {
         "sub": user_id,
         "email": email,
@@ -320,7 +333,58 @@ def create_access_token(user_id: str, email: str, rol: str) -> str:
         "exp": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRES_MIN),
         "type": "access",
     }
+    if metodo_autenticacion:
+        payload["auth_method"] = metodo_autenticacion
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def validar_red_institucional(request: Request) -> None:
+    redes_configuradas = os.getenv("REDES_CONFIABLES_SSO", "").strip()
+    if not redes_configuradas:
+        raise HTTPException(
+            status_code=503,
+            detail="El acceso institucional no está configurado para una red confiable.",
+        )
+    origen = request.client.host if request.client else ""
+    try:
+        ip_origen = ip_address(origen)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=403, detail="Origen de acceso institucional no autorizado."
+        ) from error
+    try:
+        redes = [
+            ip_network(red.strip(), strict=False)
+            for red in redes_configuradas.split(",")
+            if red.strip()
+        ]
+    except ValueError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="La configuración de la red institucional no es válida.",
+        ) from error
+    if not redes or any(red.prefixlen == 0 for red in redes):
+        raise HTTPException(
+            status_code=503,
+            detail="La configuración de la red institucional no es válida.",
+        )
+    if not any(ip_origen in red for red in redes):
+        raise HTTPException(
+            status_code=403, detail="Origen de acceso institucional no autorizado."
+        )
+
+
+def validar_hora_institucional(
+    hu: int, segundos_actuales: Optional[int] = None
+) -> None:
+    if segundos_actuales is None:
+        ahora = datetime.now(timezone.utc)
+        segundos_actuales = ahora.hour * 3600 + ahora.minute * 60 + ahora.second
+    segundos_transcurridos = (segundos_actuales - hu) % 86400
+    if segundos_transcurridos > 60:
+        raise HTTPException(
+            status_code=401, detail="El enlace institucional expiró."
+        )
 
 
 async def get_current_user(
@@ -390,6 +454,53 @@ async def login(body: LoginRequest, response: Response):
             "rol": user["rol"],
         },
     }
+
+
+@api.post("/auth/sso", response_model=LoginResponse)
+async def acceso_institucional(
+    solicitud: SSOLoginRequest, respuesta: Response, request: Request
+):
+    validar_red_institucional(request)
+    validar_hora_institucional(solicitud.hu)
+    cu = solicitud.cu.strip()
+    if not cu:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Acceso institucional inválido.",
+        )
+    usuario = await db.usuarios.find_one(
+        {"cu": cu},
+        {
+            "_id": 0,
+            "id": 1,
+            "email": 1,
+            "nombre": 1,
+            "rol": 1,
+            "created_at": 1,
+            "cu": 1,
+        },
+    )
+    if not usuario:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Acceso institucional inválido.",
+        )
+    token = create_access_token(
+        usuario["id"],
+        usuario["email"],
+        usuario["rol"],
+        metodo_autenticacion="sso",
+    )
+    respuesta.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_EXPIRES_MIN * 60,
+        path="/",
+    )
+    return {"token": token, "usuario": UserPublic(**usuario)}
 
 
 @api.post("/auth/logout")

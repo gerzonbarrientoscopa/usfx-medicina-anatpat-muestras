@@ -34,6 +34,7 @@ services:
       ADMIN_NAME: ${ADMIN_NAME:?Define ADMIN_NAME en .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD en .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      REDES_CONFIABLES_SSO: ${REDES_CONFIABLES_SSO:-}
     depends_on:
       mongodb:
         condition: service_healthy

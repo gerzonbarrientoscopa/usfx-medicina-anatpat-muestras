@@ -3,6 +3,8 @@ import os
 import unittest
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from fastapi import HTTPException
 
 os.environ.setdefault("JWT_SECRET", "valor-de-prueba-no-secreto")
@@ -93,6 +95,49 @@ class PruebasContratoSQL(unittest.TestCase):
                 )
             with self.assertRaises(HTTPException):
                 backend._obtener_rango_reporte("rango", None, None)
+
+    def test_sso_acepta_exactamente_sesenta_segundos_y_el_cruce_de_medianoche(self):
+        for backend in (serverSQL, serverSQL2012):
+            backend.validar_hora_institucional(40, segundos_actuales=100)
+            backend.validar_hora_institucional(86350, segundos_actuales=10)
+            with self.assertRaises(HTTPException) as contexto:
+                backend.validar_hora_institucional(
+                    39, segundos_actuales=100
+                )
+            self.assertEqual(contexto.exception.status_code, 401)
+
+    def test_sso_solo_acepta_origenes_de_cidrs_configurados(self):
+        origen_confiable = SimpleNamespace(
+            client=SimpleNamespace(host="192.0.2.10")
+        )
+        origen_publico = SimpleNamespace(
+            client=SimpleNamespace(host="198.51.100.10")
+        )
+        for backend in (serverSQL, serverSQL2012):
+            with patch.dict(
+                os.environ,
+                {"REDES_CONFIABLES_SSO": "192.0.2.0/24"},
+            ):
+                backend.validar_red_institucional(origen_confiable)
+                with self.assertRaises(HTTPException) as contexto:
+                    backend.validar_red_institucional(origen_publico)
+                self.assertEqual(contexto.exception.status_code, 403)
+            with patch.dict(os.environ, {"REDES_CONFIABLES_SSO": ""}):
+                with self.assertRaises(HTTPException) as contexto:
+                    backend.validar_red_institucional(origen_confiable)
+                self.assertEqual(contexto.exception.status_code, 503)
+
+    def test_ruta_sso_expone_los_parametros_institucionales_compartidos(self):
+        for backend in (serverSQL, serverSQL2012):
+            esquema = backend.app.openapi()
+            ruta = esquema["paths"]["/api/auth/sso"]["post"]
+            self.assertIn("requestBody", ruta)
+            modelo = ruta["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+            nombre_modelo = modelo.rsplit("/", 1)[-1]
+            propiedades = esquema["components"]["schemas"][nombre_modelo][
+                "properties"
+            ]
+            self.assertTrue({"cu", "nu", "hu", "iu"}.issubset(propiedades))
 
     def test_backends_sql_autonomos_no_importan_otros_backends(self):
         self.assertFalse((RAIZ_PROYECTO / "backend" / "server_sql_core.py").exists())
