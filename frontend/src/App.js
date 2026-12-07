@@ -6,12 +6,14 @@ import { Toaster } from "sonner";
 import "./App.css";
 
 function App() {
-  const rutaBaseConfigurada = process.env.REACT_APP_BASE_PATH || "/";
-  const rutaBase = `/${rutaBaseConfigurada}`.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  const rutaBaseConfigurada = process.env.REACT_APP_BASE_PATH || "";
+  const rutaBase = `/${rutaBaseConfigurada}`
+    .replace(/\/+/g, "/")
+    .replace(/\/$/, "");
 
   return (
     <AuthProvider>
-      <BrowserRouter basename={rutaBase === "/" ? undefined : rutaBase}>
+      <BrowserRouter basename={rutaBase || undefined}>
         <AppRoutes />
         <Toaster position="top-right" richColors />
       </BrowserRouter>

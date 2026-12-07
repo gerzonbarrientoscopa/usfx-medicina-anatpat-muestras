@@ -2,7 +2,7 @@ import { Routes, Route, Navigate } from "react-router-dom";
 
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 
-import { DashboardLayout } from "@/components/DashboardLayout";
+import { AppLayout } from "@/components/AppLayout";
 
 import { useAuth } from "@/contexts/AuthContext";
 
@@ -27,13 +27,13 @@ export function AppRoutes() {
     <Routes>
       <Route
         path="/login"
-        element={user ? <Navigate to="/" /> : <LoginPage />}
+        element={<LoginPage />}
       />
       <Route
         path="/"
         element={
           <ProtectedRoute>
-            <DashboardLayout />
+            <AppLayout />
           </ProtectedRoute>
         }
       >
