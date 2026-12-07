@@ -18,14 +18,13 @@ services:
       SQLSERVER_TRUSTED_AUTH: ${SQLSERVER_TRUSTED_AUTH:-false}
       SQLSERVER_TRUST_SERVER_CERTIFICATE: ${SQLSERVER_TRUST_SERVER_CERTIFICATE:-yes}
       SQLSERVER_CONNECTION_STRING: ${SQLSERVER_CONNECTION_STRING:-}
+      OPENSSL_CONF: /app/backend/openssl.cnf
       SESSION_SECRET: "${SESSION_SECRET:-}"
       JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
       ADMIN_EMAIL: ${ADMIN_EMAIL:?Define ADMIN_EMAIL en .env}
       ADMIN_NAME: ${ADMIN_NAME:?Define ADMIN_NAME en .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD en .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002}
-    volumes:
-      - ./openssl.cnf:/etc/openssl/openssl.cnf:ro
     ports:
       - "${BACKEND_PORT:-8003}:8000"
     healthcheck:
