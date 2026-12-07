@@ -8,8 +8,7 @@ os.environ.setdefault("ADMIN_EMAIL", "admin@example.invalid")
 os.environ.setdefault("ADMIN_PASSWORD", "valor-de-prueba-no-secreto")
 os.environ.setdefault("ADMIN_NAME", "Administrador de prueba")
 
-from backend import server_sql_core
-from backend.server_sql_core import app
+from backend import serverSQL, serverSQL2012
 
 
 RAIZ_PROYECTO = Path(__file__).resolve().parents[1]
@@ -36,46 +35,51 @@ def obtener_rutas_mongo() -> set[tuple[str, str]]:
 
 class PruebasContratoSQL(unittest.TestCase):
     def test_rutas_sql_y_mongo_tienen_los_mismos_metodos_y_caminos(self):
-        rutas_sql = {
-            (metodo, ruta.path)
-            for ruta in app.routes
-            if ruta.path.startswith("/api/")
-            for metodo in ruta.methods or set()
-            if metodo in VERBOS_API
-        }
-        self.assertEqual(rutas_sql, obtener_rutas_mongo())
+        rutas_mongo = obtener_rutas_mongo()
+        for backend in (serverSQL, serverSQL2012):
+            rutas_sql = {
+                (metodo, ruta.path)
+                for ruta in backend.app.routes
+                if ruta.path.startswith("/api/")
+                for metodo in ruta.methods or set()
+                if metodo in VERBOS_API
+            }
+            self.assertEqual(rutas_sql, rutas_mongo)
 
     def test_endpoints_catalogo_exponen_esquema_de_solicitud(self):
-        esquema = app.openapi()
-        self.assertIn(
-            "requestBody",
-            esquema["paths"]["/api/muestras"]["post"],
-        )
-        self.assertIn(
-            "requestBody",
-            esquema["paths"]["/api/tarifas/{tarifa_id}"]["put"],
-        )
+        for backend in (serverSQL, serverSQL2012):
+            esquema = backend.app.openapi()
+            self.assertIn("requestBody", esquema["paths"]["/api/muestras"]["post"])
+            self.assertIn(
+                "requestBody",
+                esquema["paths"]["/api/tarifas/{tarifa_id}"]["put"],
+            )
 
-    def test_backend_sql_no_importa_motor_ni_adaptador(self):
-        archivo = RAIZ_PROYECTO / "backend" / "server_sql_core.py"
-        arbol = ast.parse(archivo.read_text(encoding="utf-8"))
-        modulos = set()
-        for nodo in ast.walk(arbol):
-            if isinstance(nodo, ast.Import):
-                modulos.update(alias.name for alias in nodo.names)
-            elif isinstance(nodo, ast.ImportFrom):
-                modulos.add(nodo.module or "")
-        self.assertFalse(any("motor" in modulo for modulo in modulos))
-        self.assertFalse(any("sql_adapter" in modulo for modulo in modulos))
-        self.assertFalse(any(modulo == "backend.server" for modulo in modulos))
+    def test_backends_sql_autonomos_no_importan_otros_backends(self):
+        self.assertFalse((RAIZ_PROYECTO / "backend" / "server_sql_core.py").exists())
+        for nombre in ("serverSQL.py", "serverSQL2012.py"):
+            archivo = RAIZ_PROYECTO / "backend" / nombre
+            arbol = ast.parse(archivo.read_text(encoding="utf-8"))
+            modulos = set()
+            for nodo in ast.walk(arbol):
+                if isinstance(nodo, ast.Import):
+                    modulos.update(alias.name for alias in nodo.names)
+                elif isinstance(nodo, ast.ImportFrom):
+                    modulos.add(nodo.module or "")
+            self.assertFalse(any("motor" in modulo for modulo in modulos))
+            self.assertFalse(any("sql_adapter" in modulo for modulo in modulos))
+            self.assertFalse(any(modulo == "backend.server" for modulo in modulos))
+            self.assertFalse(any("server_sql_core" in modulo for modulo in modulos))
 
     def test_puntos_de_entrada_sql_no_importan_el_backend_mongo(self):
-        for nombre in ("serverSQL.py", "serverSQL2012.py"):
-            contenido = (
-                RAIZ_PROYECTO / "backend" / nombre
-            ).read_text(encoding="utf-8")
-            self.assertIn("backend.server_sql_core import app", contenido)
+        for nombre, controlador in (
+            ("serverSQL.py", "ODBC Driver 18 for SQL Server"),
+            ("serverSQL2012.py", "ODBC Driver 17 for SQL Server"),
+        ):
+            contenido = (RAIZ_PROYECTO / "backend" / nombre).read_text(encoding="utf-8")
+            self.assertIn(controlador, contenido)
             self.assertNotIn("backend.server import app", contenido)
+            self.assertNotIn("server_sql_core", contenido)
             self.assertNotIn("sql_adapter", contenido)
 
     def test_dependencias_sql_no_instalan_motor_ni_pymongo(self):
@@ -85,19 +89,20 @@ class PruebasContratoSQL(unittest.TestCase):
         self.assertNotIn("pymongo", requisitos)
 
     def test_respuesta_paginada_conserva_el_contrato_del_frontend(self):
-        respuesta = server_sql_core.crear_respuesta_paginada(
-            [{"id": "muestra-1"}], 21, 2, 20
-        )
-        self.assertEqual(
-            respuesta,
-            {
-                "items": [{"id": "muestra-1"}],
-                "total": 21,
-                "page": 2,
-                "size": 20,
-                "pages": 2,
-            },
-        )
+        esperada = {
+            "items": [{"id": "muestra-1"}],
+            "total": 21,
+            "page": 2,
+            "size": 20,
+            "pages": 2,
+        }
+        for backend in (serverSQL, serverSQL2012):
+            self.assertEqual(
+                backend.crear_respuesta_paginada(
+                    [{"id": "muestra-1"}], 21, 2, 20
+                ),
+                esperada,
+            )
 
     def test_esquema_sql_usa_ids_enteros_autoincrementales(self):
         esquema = (
@@ -132,23 +137,25 @@ class PruebasContratoSQL(unittest.TestCase):
         self.assertIn("Use una base nueva", esquema)
 
     def test_backend_sql_devuelve_ids_como_cadenas(self):
-        registro = server_sql_core._normalizar_identificadores(
-            {"id": 7, "muestra_id": 12, "nombre": "Muestra"}
-        )
-        self.assertEqual(
-            registro,
-            {"id": "7", "muestra_id": "12", "nombre": "Muestra"},
-        )
+        for backend in (serverSQL, serverSQL2012):
+            registro = backend._normalizar_identificadores(
+                {"id": 7, "muestra_id": 12, "nombre": "Muestra"}
+            )
+            self.assertEqual(
+                registro,
+                {"id": "7", "muestra_id": "12", "nombre": "Muestra"},
+            )
 
     def test_insert_sql_obtiene_id_generado_sin_enviarlo(self):
-        consulta, parametros = server_sql_core._crear_insert(
-            "tipos_muestras", {"nombre": "Biopsia"}, devolver_id=True
-        )
-        self.assertIn("OUTPUT INSERTED.id", consulta)
-        self.assertNotIn("[id]", consulta)
-        self.assertEqual(parametros, ("Biopsia",))
+        for backend in (serverSQL, serverSQL2012):
+            consulta, parametros = backend._crear_insert(
+                "tipos_muestras", {"nombre": "Biopsia"}, devolver_id=True
+            )
+            self.assertIn("OUTPUT INSERTED.id", consulta)
+            self.assertNotIn("[id]", consulta)
+            self.assertEqual(parametros, ("Biopsia",))
 
-    def test_cada_entrada_usa_el_controlador_que_corresponde(self):
+    def test_cada_backend_usa_su_cadena_de_conexion_independiente(self):
         from unittest.mock import patch
 
         with patch.dict(
@@ -160,19 +167,16 @@ class PruebasContratoSQL(unittest.TestCase):
                 "SQLSERVER_USER": "usuario-prueba",
                 "SQLSERVER_PASSWORD": "clave-prueba",
                 "SQLSERVER_TRUSTED_AUTH": "false",
-                "SQLSERVER_DRIVER": "",
             },
         ):
-            with patch.object(server_sql_core, "VERSION_SQL", "2025"):
-                self.assertIn(
-                    "ODBC Driver 18 for SQL Server",
-                    server_sql_core._cadena_conexion(),
-                )
-            with patch.object(server_sql_core, "VERSION_SQL", "2012"):
-                self.assertIn(
-                    "ODBC Driver 17 for SQL Server",
-                    server_sql_core._cadena_conexion(),
-                )
+            cadena_2025 = serverSQL._cadena_conexion()
+            cadena_2012 = serverSQL2012._cadena_conexion()
+            self.assertIn("ODBC Driver 18 for SQL Server", cadena_2025)
+            self.assertIn("Encrypt=yes", cadena_2025)
+            self.assertIn("ODBC Driver 17 for SQL Server", cadena_2012)
+            self.assertIn("Encrypt=no", cadena_2012)
+            self.assertIn("PatologiaDB", cadena_2025)
+            self.assertIn("PatologiaDB", cadena_2012)
 
 
 if __name__ == "__main__":

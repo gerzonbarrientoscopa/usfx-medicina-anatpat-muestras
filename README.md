@@ -158,7 +158,6 @@ nueva.
    ```powershell
    $env:SQLSERVER_HOST = "localhost"
    $env:SQLSERVER_DATABASE = "PatologiaDB"
-   $env:SQLSERVER_DRIVER = "ODBC Driver 18 for SQL Server"
    $env:SQLSERVER_USER = "<usuario de SQL Server>"
    $env:SQLSERVER_PASSWORD = "<contraseña de SQL Server>"
    $env:JWT_SECRET = "<clave aleatoria larga>"
@@ -176,9 +175,9 @@ nueva.
    py -m uvicorn backend.serverSQL:app --host 127.0.0.1 --port 8002
    ```
 
-   Para SQL Server 2012, cambie el módulo por
-   `backend.serverSQL2012:app` y configure
-   `$env:SQLSERVER_DRIVER = "ODBC Driver 17 for SQL Server"`.
+    Para SQL Server 2012, use el módulo
+    `backend.serverSQL2012:app`; ese archivo utiliza su propia cadena de
+    conexión con ODBC Driver 17.
 
 6. En otra terminal local, dirija el frontend a ese backend:
 
@@ -208,10 +207,10 @@ docker compose -f docker-compose.sql.yml up --build
 ```
 
 Antes, ejecuta `backend/TablasPatologia.sql` manualmente en tu servidor SQL y
-configura en `.env` `PATOLOGIA_SQL_VERSION=2025` con ODBC Driver 18, o
-`PATOLOGIA_SQL_VERSION=2012` con ODBC Driver 17. Para SQL Server 2012, cambia
-también `SQLSERVER_DRIVER` a `ODBC Driver 17 for SQL Server`. La vista previa
-de Replit no usa este Compose ni se conecta al servidor externo.
+configura en `.env` `PATOLOGIA_SQL_VERSION=2025` para usar el backend autónomo
+con ODBC Driver 18, o `PATOLOGIA_SQL_VERSION=2012` para usar el backend
+autónomo con ODBC Driver 17. La vista previa de Replit no usa este Compose ni se
+conecta al servidor externo.
 
 El acceso institucional SSO queda pendiente de un mecanismo verificable del
 proveedor (firma o token). La referencia adjunta solo comprueba el C.U. y una
