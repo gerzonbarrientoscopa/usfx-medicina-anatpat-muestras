@@ -1,15 +1,14 @@
 """Backend autónomo de Patología para SQL Server 2012 y ODBC Driver 17."""
 
-from __future__ import annotations
-
 import asyncio
 import json
 import logging
 import os
-from ipaddress import ip_address, ip_network
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from ipaddress import ip_address, ip_network
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 import bcrypt
 import jwt
@@ -30,23 +29,26 @@ from jwt.exceptions import InvalidTokenError
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from starlette.middleware.cors import CORSMiddleware
 
-RAIZ_BACKEND = Path(__file__).parent
-load_dotenv(RAIZ_BACKEND.parent / ".env")
-load_dotenv(RAIZ_BACKEND / ".env")
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR.parent / ".env")
+load_dotenv(ROOT_DIR / ".env")
 
-CLAVE_JWT = os.environ["JWT_SECRET"]
-ALGORITMO_JWT = "HS256"
-MINUTOS_TOKEN = 60 * 8
-CORREO_ADMIN = os.environ["ADMIN_EMAIL"].lower().strip()
-CLAVE_ADMIN = os.environ["ADMIN_PASSWORD"]
-NOMBRE_ADMIN = os.environ["ADMIN_NAME"]
-SEGURIDAD = HTTPBearer()
-REGISTRO = logging.getLogger(__name__)
+# ----------------------------- CONFIG -----------------------------
+JWT_SECRET_KEY = os.environ["JWT_SECRET"]
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRES_MIN = 60 * 8
+ADMIN_EMAIL = os.environ["ADMIN_EMAIL"].lower().strip()
+ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
+ADMIN_NAME = os.environ["ADMIN_NAME"]
 
+# ----------------------------- APP -----------------------------
 app = FastAPI()
 api = APIRouter(prefix="/api")
+security = HTTPBearer()
+logger = logging.getLogger(__name__)
 
 
+# ----------------------------- MODELOS -----------------------------
 class UserPublic(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str
@@ -66,8 +68,11 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
+    email: Optional[EmailStr] = None
     nombre: Optional[str] = None
-    rol: Optional[Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]] = None
+    rol: Optional[
+        Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
+    ] = None
     password: Optional[str] = Field(default=None, min_length=4)
     cu: Optional[str] = Field(default=None, max_length=128)
 
@@ -105,7 +110,7 @@ class TipoMuestra(TipoMuestraBase):
 class MuestraBase(BaseModel):
     numero: int
     nombre: str
-    tipo_estudio: str
+    tipo_estudio: str  # Citologia o Biopsia
     tipo_muestra_id: str
 
 
@@ -212,7 +217,7 @@ class Bethesda(BethesdaBase):
 
 
 class EstudioBase(BaseModel):
-    tipo_estudio: str
+    tipo_estudio: str  # Biopsia o Citologia
     paciente_ci: str
     muestra_id: str
     tarifa_id: str
@@ -259,7 +264,7 @@ class ResultadoCitologiaBase(BaseModel):
     resultado_muestra: str
     causa_insatisfactorio: str
     diagnostico_clinico: str
-    bethesda: list[str]
+    bethesda: List[str]
     flora_microbiana_id: str
     diagnostico: str
     sugerencias: str
@@ -276,16 +281,31 @@ class ResultadoCitologia(ResultadoCitologiaBase):
     finalizado: bool = False
 
 
+# ----------------------------- DB SQL SERVER 2012 -----------------------------
+COLUMNAS_ID = {
+    "id",
+    "tipo_muestra_id",
+    "muestra_id",
+    "tarifa_id",
+    "centro_salud_id",
+    "usuario_id",
+    "flora_microbiana_id",
+}
+
+
 def _cadena_conexion() -> str:
     personalizada = os.getenv("SQLSERVER_CONNECTION_STRING", "").strip()
     if personalizada:
         return personalizada
-    controlador = "ODBC Driver 17 for SQL Server"
+    controlador = os.getenv("SQLSERVER_DRIVER", "ODBC Driver 17 for SQL Server")
     servidor = os.getenv("SQLSERVER_HOST", "localhost")
     base = os.getenv("SQLSERVER_DATABASE", "PatologiaDB")
     confiar_certificado = os.getenv("SQLSERVER_TRUST_SERVER_CERTIFICATE", "yes")
     autenticacion_integrada = os.getenv("SQLSERVER_TRUSTED_AUTH", "").lower() in {
-        "1", "true", "yes", "si",
+        "1",
+        "true",
+        "yes",
+        "si",
     }
 
     def entre_llaves(valor: str) -> str:
@@ -315,147 +335,75 @@ def _cadena_conexion() -> str:
     return ";".join(partes)
 
 
-def _abrir_conexion():
+def _conectar():
     try:
         import pyodbc
     except ImportError as error:
         raise RuntimeError(
             "Falta pyodbc. Instale backend/requirements-sql.txt en su computadora."
         ) from error
-    return pyodbc.connect(_cadena_conexion(), timeout=10)
+    return pyodbc.connect(_cadena_conexion(), timeout=10, autocommit=False)
 
 
-def _formatear_valor(valor: Any) -> Any:
-    if isinstance(valor, (datetime, date, time)):
-        return valor.isoformat()
-    return valor
+def _limpiar_fila(fila: dict[str, Any]) -> dict[str, Any]:
+    limpia: dict[str, Any] = {}
+    for clave, valor in fila.items():
+        if isinstance(valor, (datetime, date, time)):
+            valor = valor.isoformat()
+        elif isinstance(valor, Decimal):
+            valor = float(valor)
+        elif clave in COLUMNAS_ID and valor is not None:
+            valor = str(valor)
+        limpia[clave] = valor
+    if isinstance(limpia.get("bethesda"), str):
+        try:
+            limpia["bethesda"] = json.loads(limpia["bethesda"])
+        except json.JSONDecodeError:
+            limpia["bethesda"] = []
+    return limpia
 
 
-COLUMNAS_ID_IDENTIDAD = {
-    "id",
-    "tipo_muestra_id",
-    "muestra_id",
-    "tarifa_id",
-    "centro_salud_id",
-    "usuario_id",
-    "flora_microbiana_id",
-}
-
-
-def _normalizar_identificadores(registro: dict[str, Any]) -> dict[str, Any]:
-    for columna in COLUMNAS_ID_IDENTIDAD:
-        if registro.get(columna) is not None:
-            registro[columna] = str(registro[columna])
-    return registro
-
-
-def _filas_a_diccionarios(cursor) -> list[dict[str, Any]]:
-    columnas = [columna[0] for columna in cursor.description or []]
-    salida = []
-    for fila in cursor.fetchall():
-        registro = _normalizar_identificadores(
-            {
-                nombre: _formatear_valor(valor)
-                for nombre, valor in zip(columnas, fila)
-            }
-        )
-        if isinstance(registro.get("bethesda"), str):
-            try:
-                registro["bethesda"] = json.loads(registro["bethesda"])
-            except json.JSONDecodeError:
-                registro["bethesda"] = []
-        salida.append(registro)
-    return salida
-
-
-def _ejecutar_sql_sincrono(
+async def sql(
     consulta: str,
     parametros: tuple[Any, ...] = (),
-    modo: str = "todos",
+    *,
+    uno: bool = False,
+    escribir: bool = False,
 ) -> Any:
-    conexion = _abrir_conexion()
-    try:
-        cursor = conexion.cursor()
-        cursor.execute(consulta, parametros)
-        if modo == "uno":
-            fila = cursor.fetchone()
-            if fila is None:
-                return None
-            nombres = [columna[0] for columna in cursor.description or []]
-            registro = _normalizar_identificadores(
-                {
-                    nombre: _formatear_valor(valor)
-                    for nombre, valor in zip(nombres, fila)
-                }
-            )
-            if isinstance(registro.get("bethesda"), str):
-                try:
-                    registro["bethesda"] = json.loads(registro["bethesda"])
-                except json.JSONDecodeError:
-                    registro["bethesda"] = []
-            conexion.commit()
-            return registro
-        if modo == "todos":
-            return _filas_a_diccionarios(cursor)
-        conexion.commit()
-        return cursor.rowcount
-    except Exception:
-        conexion.rollback()
-        raise
-    finally:
-        conexion.close()
+    def _ejecutar():
+        conexion = _conectar()
+        try:
+            cursor = conexion.cursor()
+            cursor.execute(consulta, parametros)
+            if uno:
+                fila = cursor.fetchone()
+                resultado = (
+                    _limpiar_fila(
+                        dict(zip((c[0] for c in cursor.description or []), fila))
+                    )
+                    if fila is not None
+                    else None
+                )
+                if escribir:
+                    conexion.commit()
+                return resultado
+            if escribir:
+                conexion.commit()
+                return cursor.rowcount
+            columnas = [c[0] for c in cursor.description or []]
+            return [_limpiar_fila(dict(zip(columnas, f))) for f in cursor.fetchall()]
+        except Exception:
+            conexion.rollback()
+            raise
+        finally:
+            conexion.close()
+
+    return await asyncio.to_thread(_ejecutar)
 
 
-async def consultar_sql(
-    consulta: str, parametros: tuple[Any, ...] = (), modo: str = "todos"
-) -> Any:
-    return await asyncio.to_thread(
-        _ejecutar_sql_sincrono, consulta, parametros, modo
-    )
-
-
-async def buscar_uno(consulta: str, parametros: tuple[Any, ...] = ()):
-    return await consultar_sql(consulta, parametros, "uno")
-
-
-async def buscar_todos(consulta: str, parametros: tuple[Any, ...] = ()):
-    return await consultar_sql(consulta, parametros, "todos")
-
-
-async def ejecutar_cambio(consulta: str, parametros: tuple[Any, ...] = ()) -> int:
-    return await consultar_sql(consulta, parametros, "cambio")
-
-
-def crear_respuesta_paginada(
-    elementos: list[dict], total: int, pag: int, tam: int
-) -> dict:
-    return {
-        "items": elementos,
-        "total": total,
-        "page": pag,
-        "size": tam,
-        "pages": max(1, (total + tam - 1) // tam),
-    }
-
-
-async def obtener_pagina_sql(
-    tabla_y_filtros: str,
-    parametros: tuple[Any, ...],
-    orden: str,
-    pag: int,
-    tam: int,
-    seleccion: str = "*",
-) -> dict:
-    conteo = await buscar_uno(
-        f"SELECT COUNT_BIG(*) AS total FROM {tabla_y_filtros}", parametros
-    )
-    total = int(conteo["total"] if conteo else 0)
-    elementos = await buscar_todos(
-        f"SELECT {seleccion} FROM {tabla_y_filtros} ORDER BY {orden} "
-        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
-        (*parametros, (pag - 1) * tam, tam),
-    )
-    return crear_respuesta_paginada(elementos, total, pag, tam)
+# ----------------------------- UTILIDADES -----------------------------
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def hash_password(password: str) -> str:
@@ -469,22 +417,44 @@ def verificar_password(password: str, hash_guardado: str) -> bool:
         return False
 
 
+def paginar(elementos: list, total: int, pag: int, tam: int) -> dict:
+    return {
+        "items": elementos,
+        "total": total,
+        "page": pag,
+        "size": tam,
+        "pages": max(1, (total + tam - 1) // tam),
+    }
+
+
+def usuario_publico(usuario: dict) -> UserPublic:
+    return UserPublic(
+        id=str(usuario["id"]),
+        email=usuario["email"],
+        nombre=usuario["nombre"],
+        rol=usuario["rol"],
+        created_at=usuario.get("created_at"),
+        cu=usuario.get("cu"),
+    )
+
+
 def crear_token(
     usuario_id: str,
-    correo: str,
+    email: str,
     rol: str,
     metodo_autenticacion: Optional[str] = None,
 ) -> str:
     carga = {
         "sub": usuario_id,
-        "email": correo,
+        "email": email,
         "rol": rol,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=MINUTOS_TOKEN),
+        "exp": datetime.now(timezone.utc)
+        + timedelta(minutes=ACCESS_TOKEN_EXPIRES_MIN),
         "type": "access",
     }
     if metodo_autenticacion:
         carga["auth_method"] = metodo_autenticacion
-    return jwt.encode(carga, CLAVE_JWT, algorithm=ALGORITMO_JWT)
+    return jwt.encode(carga, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
 def validar_red_institucional(request: Request) -> None:
@@ -529,30 +499,30 @@ def validar_hora_institucional(
     if segundos_actuales is None:
         ahora = datetime.now(timezone.utc)
         segundos_actuales = ahora.hour * 3600 + ahora.minute * 60 + ahora.second
-    segundos_transcurridos = (segundos_actuales - hu) % 86400
-    if segundos_transcurridos > 60:
+    if (segundos_actuales - hu) % 86400 > 60:
         raise HTTPException(
             status_code=401, detail="El enlace institucional expiró."
         )
 
 
 async def obtener_usuario_actual(
-    credenciales: HTTPAuthorizationCredentials = Depends(SEGURIDAD),
+    credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> dict:
     try:
         carga = jwt.decode(
-            credenciales.credentials, CLAVE_JWT, algorithms=[ALGORITMO_JWT]
+            credentials.credentials, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM]
         )
         usuario_id = carga.get("sub")
-        correo = carga.get("email")
         if not usuario_id:
             raise HTTPException(status_code=401, detail="Token inválido.")
     except InvalidTokenError as error:
         raise HTTPException(status_code=401, detail="Token inválido.") from error
-    usuario = await buscar_uno(
+
+    usuario = await sql(
         "SELECT id,email,nombre,rol,password_hash,created_at,cu "
-        "FROM dbo.usuarios WHERE id=? AND email=?",
-        (usuario_id, correo),
+        "FROM dbo.usuarios WHERE id=?",
+        (usuario_id,),
+        uno=True,
     )
     if not usuario:
         raise HTTPException(status_code=401, detail="Usuario no encontrado.")
@@ -570,58 +540,21 @@ def requerir_roles(*roles_permitidos: str):
     return dependencia
 
 
-def _serializar_modelo(modelo: BaseModel) -> dict:
-    datos = modelo.model_dump()
-    if isinstance(datos.get("bethesda"), list):
-        datos["bethesda"] = json.dumps(datos["bethesda"], ensure_ascii=False)
-    return datos
+# ----------------------------- RAÍZ -----------------------------
+@api.get("/")
+async def raiz():
+    return {"mensaje": "API Sistema de Patología"}
 
 
-def _parametro_entero(request: Request, nombre: str, predeterminado: int, minimo: int, maximo: int | None = None) -> int:
-    try:
-        valor = int(request.query_params.get(nombre, predeterminado))
-    except (ValueError, TypeError) as error:
-        raise HTTPException(status_code=422, detail=f"{nombre} debe ser un entero.") from error
-    if valor < minimo or (maximo is not None and valor > maximo):
-        raise HTTPException(status_code=422, detail=f"{nombre} está fuera del rango permitido.")
-    return valor
-
-
-def _crear_insert(
-    tabla: str, datos: dict[str, Any], devolver_id: bool = False
-) -> tuple[str, tuple[Any, ...]]:
-    columnas = tuple(datos)
-    consulta = (
-        f"INSERT INTO dbo.{tabla} ({','.join(f'[{columna}]' for columna in columnas)}) "
-        f"{'OUTPUT INSERTED.id ' if devolver_id else ''}"
-        f"VALUES ({','.join('?' for _ in columnas)})"
-    )
-    return consulta, tuple(datos[columna] for columna in columnas)
-
-
-def _crear_update(
-    tabla: str, clave: str, valor_clave: Any, datos: dict[str, Any]
-) -> tuple[str, tuple[Any, ...]]:
-    columnas = tuple(datos)
-    consulta = (
-        f"UPDATE dbo.{tabla} SET "
-        + ",".join(f"[{columna}]=?" for columna in columnas)
-        + f" WHERE [{clave}]=?"
-    )
-    return consulta, (*tuple(datos[columna] for columna in columnas), valor_clave)
-
-
-async def _existe(consulta: str, parametros: tuple[Any, ...] = ()) -> bool:
-    return await buscar_uno(consulta, parametros) is not None
-
-
-@api.post("/auth/login", response_model=LoginResponse)
+# ----------------------------- AUTENTICACIÓN -----------------------------
+@api.post("/auth/login", response_model=LoginResponse, status_code=status.HTTP_200_OK)
 async def iniciar_sesion(datos: LoginRequest, respuesta: Response):
-    correo = datos.email.lower().strip()
-    usuario = await buscar_uno(
+    email = datos.email.lower().strip()
+    usuario = await sql(
         "SELECT id,email,nombre,rol,password_hash,created_at,cu "
         "FROM dbo.usuarios WHERE email=?",
-        (correo,),
+        (email,),
+        uno=True,
     )
     if not usuario or not verificar_password(datos.password, usuario["password_hash"]):
         raise HTTPException(
@@ -635,18 +568,10 @@ async def iniciar_sesion(datos: LoginRequest, respuesta: Response):
         httponly=True,
         secure=False,
         samesite="lax",
-        max_age=MINUTOS_TOKEN * 60,
+        max_age=ACCESS_TOKEN_EXPIRES_MIN * 60,
         path="/",
     )
-    return {
-        "token": token,
-        "usuario": {
-            "id": usuario["id"],
-            "email": usuario["email"],
-            "nombre": usuario["nombre"],
-            "rol": usuario["rol"],
-        },
-    }
+    return {"token": token, "usuario": usuario_publico(usuario)}
 
 
 @api.post("/auth/sso", response_model=LoginResponse)
@@ -661,9 +586,10 @@ async def acceso_institucional(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Acceso institucional inválido.",
         )
-    usuario = await buscar_uno(
+    usuario = await sql(
         "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE cu=?",
         (cu,),
+        uno=True,
     )
     if not usuario:
         raise HTTPException(
@@ -682,10 +608,10 @@ async def acceso_institucional(
         httponly=True,
         secure=False,
         samesite="lax",
-        max_age=MINUTOS_TOKEN * 60,
+        max_age=ACCESS_TOKEN_EXPIRES_MIN * 60,
         path="/",
     )
-    return {"token": token, "usuario": UserPublic(**usuario)}
+    return {"token": token, "usuario": usuario_publico(usuario)}
 
 
 @api.post("/auth/logout")
@@ -695,26 +621,24 @@ async def cerrar_sesion(respuesta: Response):
 
 
 @api.get("/auth/me", response_model=UserPublic)
-async def obtener_perfil(usuario: dict = Depends(obtener_usuario_actual)):
-    return UserPublic(**usuario)
+async def usuario_actual(usuario: dict = Depends(obtener_usuario_actual)):
+    return usuario_publico(usuario)
 
 
+# ----------------------------- USUARIOS -----------------------------
 @api.get("/usuarios")
 async def listar_usuarios(
     pag: int = Query(1, ge=1),
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(requerir_roles("Administrador")),
 ):
-    pagina = await obtener_pagina_sql(
-        "dbo.usuarios",
-        (),
-        "created_at DESC",
-        pag,
-        tam,
-        "id,email,nombre,rol,created_at,cu",
+    conteo = await sql("SELECT COUNT_BIG(*) AS total FROM dbo.usuarios", uno=True)
+    filas = await sql(
+        "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios "
+        "ORDER BY created_at DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        ((pag - 1) * tam, tam),
     )
-    pagina["items"] = [UserPublic(**fila).model_dump() for fila in pagina["items"]]
-    return pagina
+    return paginar([usuario_publico(u) for u in filas], int(conteo["total"]), pag, tam)
 
 
 @api.get("/usuarios/list")
@@ -723,52 +647,35 @@ async def listar_usuarios_minimo(
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    total = await buscar_uno("SELECT COUNT_BIG(*) AS total FROM dbo.usuarios")
-    filas = await buscar_todos(
-        "SELECT id,nombre,rol FROM dbo.usuarios ORDER BY nombre "
-        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+    conteo = await sql("SELECT COUNT_BIG(*) AS total FROM dbo.usuarios", uno=True)
+    filas = await sql(
+        "SELECT id,nombre,rol FROM dbo.usuarios "
+        "ORDER BY nombre ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
         ((pag - 1) * tam, tam),
     )
-    cantidad = int(total["total"] if total else 0)
-    return {
-        "items": filas,
-        "total": cantidad,
-        "page": pag,
-        "size": tam,
-        "pages": max(1, (cantidad + tam - 1) // tam),
-    }
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
 @api.post("/usuarios", response_model=UserPublic, status_code=201)
 async def crear_usuario(
     usuario: UserCreate, _: dict = Depends(requerir_roles("Administrador"))
 ):
-    correo = usuario.email.lower().strip()
-    codigo_universitario = usuario.cu.strip() if usuario.cu else None
-    if await _existe("SELECT id FROM dbo.usuarios WHERE email=?", (correo,)):
+    email = usuario.email.lower().strip()
+    cu = usuario.cu.strip() if usuario.cu else None
+    if await sql("SELECT id FROM dbo.usuarios WHERE email=?", (email,), uno=True):
         raise HTTPException(status_code=400, detail="El email ya está registrado.")
-    if codigo_universitario and await _existe(
-        "SELECT id FROM dbo.usuarios WHERE cu=?", (codigo_universitario,)
-    ):
+    if cu and await sql("SELECT id FROM dbo.usuarios WHERE cu=?", (cu,), uno=True):
         raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
-    consulta, parametros = _crear_insert(
-        "usuarios",
-        {
-            "email": correo,
-            "nombre": usuario.nombre,
-            "rol": usuario.rol,
-            "password_hash": hash_password(usuario.password),
-            "cu": codigo_universitario,
-        },
-        devolver_id=True,
+
+    creado = await sql(
+        "INSERT INTO dbo.usuarios(email,nombre,rol,password_hash,cu) "
+        "OUTPUT INSERTED.id,INSERTED.email,INSERTED.nombre,INSERTED.rol,"
+        "INSERTED.created_at,INSERTED.cu VALUES(?,?,?,?,?)",
+        (email, usuario.nombre, usuario.rol, hash_password(usuario.password), cu),
+        uno=True,
+        escribir=True,
     )
-    insertado = await buscar_uno(consulta, parametros)
-    identificador = insertado["id"]
-    fila = await buscar_uno(
-        "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE id=?",
-        (identificador,),
-    )
-    return UserPublic(**fila)
+    return usuario_publico(creado)
 
 
 @api.put("/usuarios/{user_id}", response_model=UserPublic)
@@ -777,36 +684,54 @@ async def actualizar_usuario(
     usuario: UserUpdate,
     _: dict = Depends(requerir_roles("Administrador")),
 ):
-    cambios = {}
-    if usuario.nombre is not None:
-        cambios["nombre"] = usuario.nombre
-    if usuario.rol is not None:
-        cambios["rol"] = usuario.rol
-    if usuario.cu is not None:
-        codigo = usuario.cu.strip() or None
-        existente = (
-            await buscar_uno(
-                "SELECT id FROM dbo.usuarios WHERE cu=? AND id<>?",
-                (codigo, user_id),
-            )
-            if codigo
-            else None
+    campos: list[str] = []
+    valores: list[Any] = []
+    if usuario.email is not None:
+        email = usuario.email.lower().strip()
+        existente = await sql(
+            "SELECT id FROM dbo.usuarios WHERE email=? AND id<>?",
+            (email, user_id),
+            uno=True,
         )
         if existente:
+            raise HTTPException(status_code=400, detail="El email ya está registrado.")
+        campos.append("email=?")
+        valores.append(email)
+    if usuario.nombre is not None:
+        campos.append("nombre=?")
+        valores.append(usuario.nombre)
+    if usuario.rol is not None:
+        campos.append("rol=?")
+        valores.append(usuario.rol)
+    if usuario.cu is not None:
+        cu = usuario.cu.strip() or None
+        if cu and await sql(
+            "SELECT id FROM dbo.usuarios WHERE cu=? AND id<>?",
+            (cu, user_id),
+            uno=True,
+        ):
             raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
-        cambios["cu"] = codigo
+        campos.append("cu=?")
+        valores.append(cu)
     if usuario.password:
-        cambios["password_hash"] = hash_password(usuario.password)
-    if not cambios:
+        campos.append("password_hash=?")
+        valores.append(hash_password(usuario.password))
+    if not campos:
         raise HTTPException(status_code=400, detail="Sin cambios.")
-    consulta, parametros = _crear_update("usuarios", "id", user_id, cambios)
-    if await ejecutar_cambio(consulta, parametros) == 0:
+
+    afectadas = await sql(
+        f"UPDATE dbo.usuarios SET {','.join(campos)} WHERE id=?",
+        (*valores, user_id),
+        escribir=True,
+    )
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Usuario no encontrado.")
-    actualizado = await buscar_uno(
+    actualizado = await sql(
         "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE id=?",
         (user_id,),
+        uno=True,
     )
-    return UserPublic(**actualizado)
+    return usuario_publico(actualizado)
 
 
 @api.delete("/usuarios/{user_id}")
@@ -817,46 +742,35 @@ async def eliminar_usuario(
         raise HTTPException(
             status_code=400, detail="No puedes eliminar tu propio usuario."
         )
-    objetivo = await buscar_uno(
-        "SELECT id,email FROM dbo.usuarios WHERE id=?", (user_id,)
+    objetivo = await sql(
+        "SELECT id,email FROM dbo.usuarios WHERE id=?", (user_id,), uno=True
     )
     if not objetivo:
         raise HTTPException(status_code=404, detail="Usuario no encontrado.")
-    if objetivo["email"].lower() == CORREO_ADMIN:
+    if objetivo["email"] == ADMIN_EMAIL:
         raise HTTPException(
             status_code=400, detail="No puedes eliminar el admin principal."
         )
-    if await _existe(
+    tiene_biopsia = await sql(
         "SELECT TOP 1 estudio_codigo FROM dbo.resultados_biopsia WHERE usuario_id=?",
         (user_id,),
-    ) or await _existe(
+        uno=True,
+    )
+    tiene_citologia = await sql(
         "SELECT TOP 1 estudio_codigo FROM dbo.resultados_citologia WHERE usuario_id=?",
         (user_id,),
-    ):
+        uno=True,
+    )
+    if tiene_biopsia or tiene_citologia:
         raise HTTPException(
             status_code=400,
             detail="No se puede eliminar: el usuario registró resultados médicos.",
         )
-    await ejecutar_cambio("DELETE FROM dbo.usuarios WHERE id=?", (user_id,))
+    await sql("DELETE FROM dbo.usuarios WHERE id=?", (user_id,), escribir=True)
     return {"ok": True}
 
 
-async def _listar_catalogo(
-    tabla: str,
-    orden: str,
-    pag: int,
-    tam: int,
-    condiciones: tuple[str, ...] = (),
-    parametros: tuple[Any, ...] = (),
-) -> dict:
-    consulta_desde = "dbo." + tabla
-    if condiciones:
-        consulta_desde += " WHERE " + " AND ".join(condiciones)
-    return await obtener_pagina_sql(
-        consulta_desde, parametros, orden, pag, tam
-    )
-
-
+# ----------------------------- TIPOS DE MUESTRAS -----------------------------
 @api.get("/tipos-muestras")
 async def listar_tipos_muestras(
     q: Optional[str] = None,
@@ -864,13 +778,87 @@ async def listar_tipos_muestras(
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    condiciones = ("LOWER(nombre) LIKE LOWER(?)",) if q else ()
-    parametros = (f"%{q}%",) if q else ()
-    return await _listar_catalogo(
-        "tipos_muestras", "nombre", pag, tam, condiciones, parametros
+    where = " WHERE LOWER(nombre) LIKE LOWER(?)" if q else ""
+    params: tuple[Any, ...] = (f"%{q}%",) if q else ()
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.tipos_muestras{where}",
+        params,
+        uno=True,
     )
+    filas = await sql(
+        f"SELECT id,numero,nombre FROM dbo.tipos_muestras{where} "
+        "ORDER BY nombre ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
+@api.post("/tipos-muestras", response_model=TipoMuestra)
+async def crear_tipo_muestra(
+    tipo: TipoMuestraCreate, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if await sql(
+        "SELECT id FROM dbo.tipos_muestras WHERE nombre=?", (tipo.nombre,), uno=True
+    ):
+        raise HTTPException(status_code=400, detail="Tipo de muestra ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.tipos_muestras(numero,nombre) "
+        "OUTPUT INSERTED.id,INSERTED.numero,INSERTED.nombre VALUES(?,?)",
+        (tipo.numero, tipo.nombre),
+        uno=True,
+        escribir=True,
+    )
+    return TipoMuestra(**creado)
+
+
+@api.put("/tipos-muestras/{tipo_id}", response_model=TipoMuestra)
+async def actualizar_tipo_muestra(
+    tipo_id: str,
+    tipo: TipoMuestraCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.tipos_muestras WHERE nombre=? AND id<>?",
+        (tipo.nombre, tipo_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Tipo de muestra ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.tipos_muestras SET numero=?,nombre=? WHERE id=?",
+        (tipo.numero, tipo.nombre, tipo_id),
+        escribir=True,
+    )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
+    actualizado = await sql(
+        "SELECT id,numero,nombre FROM dbo.tipos_muestras WHERE id=?",
+        (tipo_id,),
+        uno=True,
+    )
+    return TipoMuestra(**actualizado)
+
+
+@api.delete("/tipos-muestras/{tipo_id}")
+async def eliminar_tipo_muestra(
+    tipo_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql(
+        "SELECT id FROM dbo.tipos_muestras WHERE id=?", (tipo_id,), uno=True
+    ):
+        raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
+    if await sql(
+        "SELECT TOP 1 id FROM dbo.muestras WHERE tipo_muestra_id=?",
+        (tipo_id,),
+        uno=True,
+    ):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene muestras registradas."
+        )
+    await sql("DELETE FROM dbo.tipos_muestras WHERE id=?", (tipo_id,), escribir=True)
+    return {"ok": True}
+
+
+# ----------------------------- MUESTRAS -----------------------------
 @api.get("/muestras")
 async def listar_muestras(
     tipo_muestra_id: Optional[str] = None,
@@ -878,13 +866,89 @@ async def listar_muestras(
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    condiciones = ("tipo_muestra_id=?",) if tipo_muestra_id else ()
-    parametros = (tipo_muestra_id,) if tipo_muestra_id else ()
-    return await _listar_catalogo(
-        "muestras", "nombre", pag, tam, condiciones, parametros
+    where = " WHERE tipo_muestra_id=?" if tipo_muestra_id else ""
+    params: tuple[Any, ...] = (tipo_muestra_id,) if tipo_muestra_id else ()
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.muestras{where}", params, uno=True
     )
+    filas = await sql(
+        f"SELECT id,numero,nombre,tipo_estudio,tipo_muestra_id FROM dbo.muestras{where} "
+        "ORDER BY nombre ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
+@api.post("/muestras", response_model=Muestra)
+async def crear_muestra(
+    muestra: MuestraCreate, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql(
+        "SELECT id FROM dbo.tipos_muestras WHERE id=?",
+        (muestra.tipo_muestra_id,),
+        uno=True,
+    ):
+        raise HTTPException(status_code=404, detail="Tipo de muestra no encontrado.")
+    if await sql(
+        "SELECT id FROM dbo.muestras WHERE nombre=?", (muestra.nombre,), uno=True
+    ):
+        raise HTTPException(status_code=400, detail="Muestra ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.muestras(numero,nombre,tipo_estudio,tipo_muestra_id) "
+        "OUTPUT INSERTED.id,INSERTED.numero,INSERTED.nombre,INSERTED.tipo_estudio,"
+        "INSERTED.tipo_muestra_id VALUES(?,?,?,?)",
+        (muestra.numero, muestra.nombre, muestra.tipo_estudio, muestra.tipo_muestra_id),
+        uno=True,
+        escribir=True,
+    )
+    return Muestra(**creado)
+
+
+@api.put("/muestras/{muestra_id}", response_model=Muestra)
+async def actualizar_muestra(
+    muestra_id: str,
+    muestra: MuestraCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.muestras WHERE nombre=? AND id<>?",
+        (muestra.nombre, muestra_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Muestra ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.muestras SET numero=?,nombre=? WHERE id=?",
+        (muestra.numero, muestra.nombre, muestra_id),
+        escribir=True,
+    )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Muestra no encontrada.")
+    actualizado = await sql(
+        "SELECT id,numero,nombre,tipo_estudio,tipo_muestra_id "
+        "FROM dbo.muestras WHERE id=?",
+        (muestra_id,),
+        uno=True,
+    )
+    return Muestra(**actualizado)
+
+
+@api.delete("/muestras/{muestra_id}")
+async def eliminar_muestra(
+    muestra_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql("SELECT id FROM dbo.muestras WHERE id=?", (muestra_id,), uno=True):
+        raise HTTPException(status_code=404, detail="Muestra no encontrada.")
+    if await sql(
+        "SELECT TOP 1 id FROM dbo.tarifas WHERE muestra_id=?", (muestra_id,), uno=True
+    ):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene tarifas registradas."
+        )
+    await sql("DELETE FROM dbo.muestras WHERE id=?", (muestra_id,), escribir=True)
+    return {"ok": True}
+
+
+# ----------------------------- TARIFAS -----------------------------
 @api.get("/tarifas")
 async def listar_tarifas(
     muestra_id: Optional[str] = None,
@@ -893,286 +957,203 @@ async def listar_tarifas(
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    condiciones = []
-    parametros = []
+    condiciones: list[str] = []
+    params: list[Any] = []
     if muestra_id:
         condiciones.append("muestra_id=?")
-        parametros.append(muestra_id)
+        params.append(muestra_id)
     if vigente is not None:
         condiciones.append("vigente=?")
-        parametros.append(vigente)
-    return await _listar_catalogo(
-        "tarifas", "nombre", pag, tam, tuple(condiciones), tuple(parametros)
+        params.append(vigente)
+    where = f" WHERE {' AND '.join(condiciones)}" if condiciones else ""
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.tarifas{where}",
+        tuple(params),
+        uno=True,
     )
+    filas = await sql(
+        "SELECT id,nombre,precio,nombre_descuento,monto_descuento,muestra_id,vigente "
+        f"FROM dbo.tarifas{where} ORDER BY nombre ASC "
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
+@api.post("/tarifas", response_model=Tarifa)
+async def crear_tarifa(
+    tarifa: TarifaCreate, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql(
+        "SELECT id FROM dbo.muestras WHERE id=?", (tarifa.muestra_id,), uno=True
+    ):
+        raise HTTPException(status_code=404, detail="Muestra no encontrada.")
+    if await sql(
+        "SELECT id FROM dbo.tarifas WHERE nombre=? AND precio=?",
+        (tarifa.nombre, tarifa.precio),
+        uno=True,
+    ):
+        raise HTTPException(
+            status_code=400, detail="Tarifa con el mismo precio ya existe."
+        )
+    creado = await sql(
+        "INSERT INTO dbo.tarifas(nombre,precio,nombre_descuento,monto_descuento,"
+        "muestra_id,vigente) OUTPUT INSERTED.id,INSERTED.nombre,INSERTED.precio,"
+        "INSERTED.nombre_descuento,INSERTED.monto_descuento,INSERTED.muestra_id,"
+        "INSERTED.vigente VALUES(?,?,?,?,?,?)",
+        (
+            tarifa.nombre,
+            tarifa.precio,
+            tarifa.nombre_descuento,
+            tarifa.monto_descuento,
+            tarifa.muestra_id,
+            tarifa.vigente,
+        ),
+        uno=True,
+        escribir=True,
+    )
+    return Tarifa(**creado)
+
+
+@api.put("/tarifas/{tarifa_id}", response_model=Tarifa)
+async def actualizar_tarifa(
+    tarifa_id: str,
+    tarifa: TarifaCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.tarifas WHERE nombre=? AND precio=? AND id<>?",
+        (tarifa.nombre, tarifa.precio, tarifa_id),
+        uno=True,
+    ):
+        raise HTTPException(
+            status_code=400, detail="Tarifa con el mismo precio ya existe."
+        )
+    afectadas = await sql(
+        "UPDATE dbo.tarifas SET nombre=?,precio=?,nombre_descuento=?,"
+        "monto_descuento=?,vigente=? WHERE id=?",
+        (
+            tarifa.nombre,
+            tarifa.precio,
+            tarifa.nombre_descuento,
+            tarifa.monto_descuento,
+            tarifa.vigente,
+            tarifa_id,
+        ),
+        escribir=True,
+    )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Tarifa no encontrada.")
+    actualizado = await sql(
+        "SELECT id,nombre,precio,nombre_descuento,monto_descuento,muestra_id,vigente "
+        "FROM dbo.tarifas WHERE id=?",
+        (tarifa_id,),
+        uno=True,
+    )
+    return Tarifa(**actualizado)
+
+
+@api.delete("/tarifas/{tarifa_id}")
+async def eliminar_tarifa(
+    tarifa_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql("SELECT id FROM dbo.tarifas WHERE id=?", (tarifa_id,), uno=True):
+        raise HTTPException(status_code=404, detail="Tarifa no encontrada.")
+    if await sql(
+        "SELECT TOP 1 codigo FROM dbo.estudios WHERE tarifa_id=?",
+        (tarifa_id,),
+        uno=True,
+    ):
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene estudios registrados."
+        )
+    await sql("DELETE FROM dbo.tarifas WHERE id=?", (tarifa_id,), escribir=True)
+    return {"ok": True}
+
+
+# ----------------------------- CENTROS DE SALUD -----------------------------
 @api.get("/centros-salud")
 async def listar_centros_salud(
     pag: int = Query(1, ge=1),
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    return await _listar_catalogo("centros_salud", "nombre", pag, tam)
+    conteo = await sql("SELECT COUNT_BIG(*) AS total FROM dbo.centros_salud", uno=True)
+    filas = await sql(
+        "SELECT id,nombre,direccion,telefono,email FROM dbo.centros_salud "
+        "ORDER BY nombre ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        ((pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
-@api.get("/tipos-flora")
-async def listar_tipos_flora(
-    vigente: Optional[bool] = None,
-    pag: int = Query(1, ge=1),
-    tam: int = Query(20, ge=1, le=100),
-    _: dict = Depends(obtener_usuario_actual),
+@api.post("/centros-salud", response_model=CentroSalud)
+async def crear_centro_salud(
+    centro: CentroSaludCreate, _: dict = Depends(requerir_roles("Administrador"))
 ):
-    condiciones = ("vigente=?",) if vigente is not None else ()
-    parametros = (vigente,) if vigente is not None else ()
-    return await _listar_catalogo(
-        "tipos_flora", "tipo", pag, tam, condiciones, parametros
+    if await sql(
+        "SELECT id FROM dbo.centros_salud WHERE nombre=?", (centro.nombre,), uno=True
+    ):
+        raise HTTPException(status_code=400, detail="Centro de salud ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.centros_salud(nombre,direccion,telefono,email) "
+        "OUTPUT INSERTED.id,INSERTED.nombre,INSERTED.direccion,INSERTED.telefono,"
+        "INSERTED.email VALUES(?,?,?,?)",
+        (centro.nombre, centro.direccion, centro.telefono, centro.email),
+        uno=True,
+        escribir=True,
     )
+    return CentroSalud(**creado)
 
 
-@api.get("/diagnosticos")
-async def listar_diagnosticos(
-    vigente: Optional[bool] = None,
-    pag: int = Query(1, ge=1),
-    tam: int = Query(20, ge=1, le=100),
-    _: dict = Depends(obtener_usuario_actual),
+@api.put("/centros-salud/{centro_id}", response_model=CentroSalud)
+async def actualizar_centro_salud(
+    centro_id: str,
+    centro: CentroSaludCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
 ):
-    condiciones = ("vigente=?",) if vigente is not None else ()
-    parametros = (vigente,) if vigente is not None else ()
-    return await _listar_catalogo(
-        "diagnosticos", "diagnostico", pag, tam, condiciones, parametros
+    if await sql(
+        "SELECT id FROM dbo.centros_salud WHERE nombre=? AND id<>?",
+        (centro.nombre, centro_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Centro de salud ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.centros_salud SET nombre=?,direccion=?,telefono=?,email=? WHERE id=?",
+        (centro.nombre, centro.direccion, centro.telefono, centro.email, centro_id),
+        escribir=True,
     )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
+    actualizado = await sql(
+        "SELECT id,nombre,direccion,telefono,email FROM dbo.centros_salud WHERE id=?",
+        (centro_id,),
+        uno=True,
+    )
+    return CentroSalud(**actualizado)
 
 
-@api.get("/bethesda")
-async def listar_bethesda(
-    vigente: Optional[bool] = None,
-    pag: int = Query(1, ge=1),
-    tam: int = Query(20, ge=1, le=100),
-    _: dict = Depends(obtener_usuario_actual),
+@api.delete("/centros-salud/{centro_id}")
+async def eliminar_centro_salud(
+    centro_id: str, _: dict = Depends(requerir_roles("Administrador"))
 ):
-    condiciones = ("vigente=?",) if vigente is not None else ()
-    parametros = (vigente,) if vigente is not None else ()
-    return await _listar_catalogo(
-        "bethesda", "tipo", pag, tam, condiciones, parametros
-    )
-
-
-def registrar_rutas_catalogo(
-    *,
-    tabla: str,
-    ruta: str,
-    nombre_parametro: str,
-    modelo: type[BaseModel],
-    modelo_respuesta: type[BaseModel],
-    campos_creacion: tuple[str, ...],
-    campos_actualizacion: tuple[str, ...],
-    clave_unica: tuple[str, ...],
-    mensaje_duplicado: str,
-    mensaje_no_encontrado: str,
-    consulta_relacion: str | None = None,
-    mensaje_relacion: str | None = None,
-    validar_relacion: tuple[str, str, str] | None = None,
-) -> None:
-    async def crear(
-        entrada: BaseModel,
-        _: dict = Depends(requerir_roles("Administrador")),
+    if not await sql(
+        "SELECT id FROM dbo.centros_salud WHERE id=?", (centro_id,), uno=True
     ):
-        datos = _serializar_modelo(entrada)
-        for campo_fk, tabla_fk, columna_fk in ([validar_relacion] if validar_relacion else []):
-            if not await _existe(
-                f"SELECT TOP 1 [{columna_fk}] FROM dbo.{tabla_fk} WHERE [{columna_fk}]=?",
-                (datos[campo_fk],),
-            ):
-                raise HTTPException(status_code=404, detail=mensaje_relacion)
-        condiciones = " AND ".join(f"[{campo}]=?" for campo in clave_unica)
-        valores = tuple(datos[campo] for campo in clave_unica)
-        if await _existe(
-            f"SELECT TOP 1 [{clave_unica[0]}] FROM dbo.{tabla} WHERE {condiciones}",
-            valores,
-        ):
-            raise HTTPException(status_code=400, detail=mensaje_duplicado)
-        columnas = {campo: datos[campo] for campo in campos_creacion}
-        consulta, parametros = _crear_insert(tabla, columnas, devolver_id=True)
-        insertado = await buscar_uno(consulta, parametros)
-        datos["id"] = insertado["id"]
-        return modelo_respuesta(**datos)
-
-    async def actualizar(
-        entrada: BaseModel,
-        request: Request,
-        _: dict = Depends(requerir_roles("Administrador")),
+        raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
+    if await sql(
+        "SELECT TOP 1 codigo FROM dbo.estudios WHERE centro_salud_id=?",
+        (centro_id,),
+        uno=True,
     ):
-        identificador = request.path_params[nombre_parametro]
-        origen = _serializar_modelo(entrada)
-        cambios = {campo: origen[campo] for campo in campos_actualizacion}
-        if not cambios:
-            raise HTTPException(status_code=400, detail="Sin cambios.")
-        for campo_fk, tabla_fk, columna_fk in ([validar_relacion] if validar_relacion else []):
-            if campo_fk in cambios and not await _existe(
-                f"SELECT TOP 1 [{columna_fk}] FROM dbo.{tabla_fk} WHERE [{columna_fk}]=?",
-                (cambios[campo_fk],),
-            ):
-                raise HTTPException(status_code=404, detail=mensaje_relacion)
-        if clave_unica:
-            condiciones = " AND ".join(f"[{campo}]=?" for campo in clave_unica)
-            valores = tuple(cambios[campo] for campo in clave_unica if campo in cambios)
-            if len(valores) == len(clave_unica):
-                existente = await buscar_uno(
-                    f"SELECT TOP 1 [id] FROM dbo.{tabla} WHERE {condiciones} AND [id]<>?",
-                    (*valores, identificador),
-                )
-                if existente:
-                    raise HTTPException(status_code=400, detail=mensaje_duplicado)
-        consulta, parametros = _crear_update(tabla, "id", identificador, cambios)
-        if await ejecutar_cambio(consulta, parametros) == 0:
-            raise HTTPException(status_code=404, detail=mensaje_no_encontrado)
-        actualizado = await buscar_uno(
-            f"SELECT * FROM dbo.{tabla} WHERE id=?", (identificador,)
+        raise HTTPException(
+            status_code=400, detail="No se puede eliminar: tiene estudios registrados."
         )
-        return modelo_respuesta(**actualizado)
-
-    async def eliminar(
-        request: Request, _: dict = Depends(requerir_roles("Administrador"))
-    ):
-        identificador = request.path_params[nombre_parametro]
-        actual = await buscar_uno(
-            f"SELECT id FROM dbo.{tabla} WHERE id=?", (identificador,)
-        )
-        if not actual:
-            raise HTTPException(status_code=404, detail=mensaje_no_encontrado)
-        if consulta_relacion and await _existe(consulta_relacion, (identificador,)):
-            raise HTTPException(status_code=400, detail=mensaje_relacion)
-        await ejecutar_cambio(
-            f"DELETE FROM dbo.{tabla} WHERE id=?", (identificador,)
-        )
-        return {"ok": True}
-
-    crear.__name__ = f"crear_{tabla}"
-    actualizar.__name__ = f"actualizar_{tabla}"
-    eliminar.__name__ = f"eliminar_{tabla}"
-    crear.__annotations__["entrada"] = modelo
-    actualizar.__annotations__["entrada"] = modelo
-    api.add_api_route(ruta, crear, methods=["POST"], response_model=modelo_respuesta)
-    api.add_api_route(
-        f"{ruta}/{{{nombre_parametro}}}",
-        actualizar,
-        methods=["PUT"],
-        response_model=modelo_respuesta,
-    )
-    api.add_api_route(
-        f"{ruta}/{{{nombre_parametro}}}",
-        eliminar,
-        methods=["DELETE"],
-    )
+    await sql("DELETE FROM dbo.centros_salud WHERE id=?", (centro_id,), escribir=True)
+    return {"ok": True}
 
 
-registrar_rutas_catalogo(
-    tabla="tipos_muestras",
-    ruta="/tipos-muestras",
-    nombre_parametro="tipo_id",
-    modelo=TipoMuestraCreate,
-    modelo_respuesta=TipoMuestra,
-    campos_creacion=("numero", "nombre"),
-    campos_actualizacion=("numero", "nombre"),
-    clave_unica=("nombre",),
-    mensaje_duplicado="Tipo de muestra ya existe.",
-    mensaje_no_encontrado="Tipo de muestra no encontrado.",
-    consulta_relacion="SELECT TOP 1 id FROM dbo.muestras WHERE tipo_muestra_id=?",
-    mensaje_relacion="No se puede eliminar: tiene muestras registradas.",
-)
-registrar_rutas_catalogo(
-    tabla="muestras",
-    ruta="/muestras",
-    nombre_parametro="muestra_id",
-    modelo=MuestraCreate,
-    modelo_respuesta=Muestra,
-    campos_creacion=("numero", "nombre", "tipo_estudio", "tipo_muestra_id"),
-    campos_actualizacion=("numero", "nombre"),
-    clave_unica=("nombre",),
-    mensaje_duplicado="Muestra ya existe.",
-    mensaje_no_encontrado="Muestra no encontrada.",
-    consulta_relacion="SELECT TOP 1 id FROM dbo.tarifas WHERE muestra_id=?",
-    mensaje_relacion="No se puede eliminar: tiene tarifas registradas.",
-    validar_relacion=("tipo_muestra_id", "tipos_muestras", "id"),
-)
-registrar_rutas_catalogo(
-    tabla="tarifas",
-    ruta="/tarifas",
-    nombre_parametro="tarifa_id",
-    modelo=TarifaCreate,
-    modelo_respuesta=Tarifa,
-    campos_creacion=(
-        "nombre", "precio", "nombre_descuento", "monto_descuento", "muestra_id", "vigente"
-    ),
-    campos_actualizacion=(
-        "nombre", "precio", "nombre_descuento", "monto_descuento", "vigente"
-    ),
-    clave_unica=("nombre", "precio"),
-    mensaje_duplicado="Tarifa con el mismo precio ya existe.",
-    mensaje_no_encontrado="Tarifa no encontrada.",
-    consulta_relacion="SELECT TOP 1 codigo FROM dbo.estudios WHERE tarifa_id=?",
-    mensaje_relacion="No se puede eliminar: tiene estudios registrados.",
-    validar_relacion=("muestra_id", "muestras", "id"),
-)
-registrar_rutas_catalogo(
-    tabla="centros_salud",
-    ruta="/centros-salud",
-    nombre_parametro="centro_id",
-    modelo=CentroSaludCreate,
-    modelo_respuesta=CentroSalud,
-    campos_creacion=("nombre", "direccion", "telefono", "email"),
-    campos_actualizacion=("nombre", "direccion", "telefono", "email"),
-    clave_unica=("nombre",),
-    mensaje_duplicado="Centro de salud ya existe.",
-    mensaje_no_encontrado="Centro de salud no encontrado.",
-    consulta_relacion="SELECT TOP 1 codigo FROM dbo.estudios WHERE centro_salud_id=?",
-    mensaje_relacion="No se puede eliminar: tiene estudios registrados.",
-)
-registrar_rutas_catalogo(
-    tabla="tipos_flora",
-    ruta="/tipos-flora",
-    nombre_parametro="tipo_id",
-    modelo=TipoFloraMicrobianaCreate,
-    modelo_respuesta=TipoFloraMicrobiana,
-    campos_creacion=("tipo", "vigente"),
-    campos_actualizacion=("tipo", "vigente"),
-    clave_unica=("tipo",),
-    mensaje_duplicado="Tipo de Flora ya existe.",
-    mensaje_no_encontrado="Tipo de Flora no encontrada.",
-    consulta_relacion=(
-        "SELECT TOP 1 estudio_codigo FROM dbo.resultados_citologia "
-        "WHERE flora_microbiana_id=?"
-    ),
-    mensaje_relacion=(
-        "No se puede eliminar: está asignada a resultados de citología."
-    ),
-)
-registrar_rutas_catalogo(
-    tabla="diagnosticos",
-    ruta="/diagnosticos",
-    nombre_parametro="diag_id",
-    modelo=DiagnosticoCreate,
-    modelo_respuesta=Diagnostico,
-    campos_creacion=("diagnostico", "vigente"),
-    campos_actualizacion=("diagnostico", "vigente"),
-    clave_unica=("diagnostico",),
-    mensaje_duplicado="Diagnóstico ya existe.",
-    mensaje_no_encontrado="Diagnóstico no encontrado.",
-)
-registrar_rutas_catalogo(
-    tabla="bethesda",
-    ruta="/bethesda",
-    nombre_parametro="beth_id",
-    modelo=BethesdaCreate,
-    modelo_respuesta=Bethesda,
-    campos_creacion=("tipo", "vigente"),
-    campos_actualizacion=("tipo", "vigente"),
-    clave_unica=("tipo",),
-    mensaje_duplicado="Bethesda ya existe.",
-    mensaje_no_encontrado="Bethesda no encontrado.",
-)
-
-
+# ----------------------------- PACIENTES -----------------------------
 @api.get("/pacientes")
 async def listar_pacientes(
     search: Optional[str] = None,
@@ -1180,37 +1161,51 @@ async def listar_pacientes(
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    condiciones = ""
-    parametros: tuple[Any, ...] = ()
+    where = ""
+    params: tuple[Any, ...] = ()
     if search:
-        condiciones = (
+        where = (
             " WHERE LOWER(ci) LIKE LOWER(?) OR LOWER(apellido_paterno) LIKE LOWER(?) "
             "OR LOWER(apellido_materno) LIKE LOWER(?) OR LOWER(nombres) LIKE LOWER(?)"
         )
         patron = f"%{search}%"
-        parametros = (patron, patron, patron, patron)
-    return await obtener_pagina_sql(
-        "dbo.pacientes" + condiciones,
-        parametros,
-        "apellido_paterno,apellido_materno,nombres",
-        pag,
-        tam,
+        params = (patron, patron, patron, patron)
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.pacientes{where}", params, uno=True
     )
+    filas = await sql(
+        "SELECT ci,apellido_paterno,apellido_materno,nombres,sexo,fecha_nacimiento,"
+        f"direccion,telefono FROM dbo.pacientes{where} "
+        "ORDER BY apellido_paterno,apellido_materno,nombres "
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
 @api.post("/pacientes", response_model=Paciente)
 async def crear_paciente(
     paciente: PacienteCreate,
-    actual: dict = Depends(obtener_usuario_actual),
+    _: dict = Depends(requerir_roles("Administrador", "Recepcionista")),
 ):
-    if actual["rol"] not in {"Administrador", "Recepcionista"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    datos = _serializar_modelo(paciente)
-    if await _existe("SELECT TOP 1 ci FROM dbo.pacientes WHERE ci=?", (datos["ci"],)):
+    if await sql("SELECT ci FROM dbo.pacientes WHERE ci=?", (paciente.ci,), uno=True):
         raise HTTPException(status_code=400, detail="Paciente ya existe.")
-    consulta, parametros = _crear_insert("pacientes", datos)
-    await ejecutar_cambio(consulta, parametros)
-    return Paciente(**datos)
+    await sql(
+        "INSERT INTO dbo.pacientes(ci,apellido_paterno,apellido_materno,nombres,"
+        "sexo,fecha_nacimiento,direccion,telefono) VALUES(?,?,?,?,?,?,?,?)",
+        (
+            paciente.ci,
+            paciente.apellido_paterno,
+            paciente.apellido_materno,
+            paciente.nombres,
+            paciente.sexo,
+            paciente.fecha_nacimiento,
+            paciente.direccion,
+            paciente.telefono,
+        ),
+        escribir=True,
+    )
+    return Paciente(**paciente.model_dump())
 
 
 @api.put("/pacientes/{ci}", response_model=Paciente)
@@ -1219,12 +1214,29 @@ async def actualizar_paciente(
     paciente: PacienteCreate,
     _: dict = Depends(requerir_roles("Administrador")),
 ):
-    datos = _serializar_modelo(paciente)
-    datos.pop("ci", None)
-    consulta, parametros = _crear_update("pacientes", "ci", ci, datos)
-    if await ejecutar_cambio(consulta, parametros) == 0:
+    afectadas = await sql(
+        "UPDATE dbo.pacientes SET apellido_paterno=?,apellido_materno=?,nombres=?,"
+        "sexo=?,fecha_nacimiento=?,direccion=?,telefono=? WHERE ci=?",
+        (
+            paciente.apellido_paterno,
+            paciente.apellido_materno,
+            paciente.nombres,
+            paciente.sexo,
+            paciente.fecha_nacimiento,
+            paciente.direccion,
+            paciente.telefono,
+            ci,
+        ),
+        escribir=True,
+    )
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
-    actualizado = await buscar_uno("SELECT * FROM dbo.pacientes WHERE ci=?", (ci,))
+    actualizado = await sql(
+        "SELECT ci,apellido_paterno,apellido_materno,nombres,sexo,fecha_nacimiento,"
+        "direccion,telefono FROM dbo.pacientes WHERE ci=?",
+        (ci,),
+        uno=True,
+    )
     return Paciente(**actualizado)
 
 
@@ -1234,12 +1246,19 @@ async def actualizar_telefono_paciente(
     datos: PacienteUpdate,
     _: dict = Depends(obtener_usuario_actual),
 ):
-    if await ejecutar_cambio(
+    afectadas = await sql(
         "UPDATE dbo.pacientes SET telefono=? WHERE ci=?",
         (datos.telefono, ci),
-    ) == 0:
+        escribir=True,
+    )
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
-    actualizado = await buscar_uno("SELECT * FROM dbo.pacientes WHERE ci=?", (ci,))
+    actualizado = await sql(
+        "SELECT ci,apellido_paterno,apellido_materno,nombres,sexo,fecha_nacimiento,"
+        "direccion,telefono FROM dbo.pacientes WHERE ci=?",
+        (ci,),
+        uno=True,
+    )
     return Paciente(**actualizado)
 
 
@@ -1247,80 +1266,261 @@ async def actualizar_telefono_paciente(
 async def eliminar_paciente(
     ci: str, _: dict = Depends(requerir_roles("Administrador"))
 ):
-    if not await _existe("SELECT ci FROM dbo.pacientes WHERE ci=?", (ci,)):
+    if not await sql("SELECT ci FROM dbo.pacientes WHERE ci=?", (ci,), uno=True):
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
-    if await _existe(
-        "SELECT TOP 1 codigo FROM dbo.estudios WHERE paciente_ci=?", (ci,)
+    if await sql(
+        "SELECT TOP 1 codigo FROM dbo.estudios WHERE paciente_ci=?", (ci,), uno=True
     ):
         raise HTTPException(
-            status_code=400,
-            detail="No se puede eliminar: el paciente tiene estudios.",
+            status_code=400, detail="No se puede eliminar: el paciente tiene estudios."
         )
-    await ejecutar_cambio("DELETE FROM dbo.pacientes WHERE ci=?", (ci,))
+    await sql("DELETE FROM dbo.pacientes WHERE ci=?", (ci,), escribir=True)
     return {"ok": True}
 
 
-@api.get("/estudios")
-async def listar_estudios(
+# ----------------------------- TIPOS FLORA MICROBIANA -----------------------------
+@api.get("/tipos-flora")
+async def listar_tipos_flora(
+    vigente: Optional[bool] = None,
     pag: int = Query(1, ge=1),
     tam: int = Query(20, ge=1, le=100),
     _: dict = Depends(obtener_usuario_actual),
 ):
-    return await obtener_pagina_sql(
-        "dbo.estudios",
-        (),
-        "fecha_recepcion DESC,codigo DESC",
-        pag,
-        tam,
+    where = " WHERE vigente=?" if vigente is not None else ""
+    params: tuple[Any, ...] = (vigente,) if vigente is not None else ()
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.tipos_flora{where}", params, uno=True
     )
+    filas = await sql(
+        f"SELECT id,tipo,vigente FROM dbo.tipos_flora{where} "
+        "ORDER BY tipo ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
-@api.get("/estudios/{codigo}")
-async def obtener_estudio(codigo: str, _: dict = Depends(obtener_usuario_actual)):
-    estudio = await buscar_uno(
-        "SELECT * FROM dbo.estudios WHERE codigo=?", (codigo,)
+@api.post("/tipos-flora", response_model=TipoFloraMicrobiana)
+async def crear_tipo_flora(
+    tipo: TipoFloraMicrobianaCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql("SELECT id FROM dbo.tipos_flora WHERE tipo=?", (tipo.tipo,), uno=True):
+        raise HTTPException(status_code=400, detail="Tipo de Flora ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.tipos_flora(tipo,vigente) "
+        "OUTPUT INSERTED.id,INSERTED.tipo,INSERTED.vigente VALUES(?,?)",
+        (tipo.tipo, tipo.vigente),
+        uno=True,
+        escribir=True,
     )
-    if not estudio:
-        raise HTTPException(status_code=404, detail="Estudio no encontrado.")
-    paciente = await buscar_uno(
-        "SELECT * FROM dbo.pacientes WHERE ci=?", (estudio["paciente_ci"],)
+    return TipoFloraMicrobiana(**creado)
+
+
+@api.put("/tipos-flora/{tipo_id}", response_model=TipoFloraMicrobiana)
+async def actualizar_tipo_flora(
+    tipo_id: str,
+    tipo: TipoFloraMicrobianaCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.tipos_flora WHERE tipo=? AND id<>?",
+        (tipo.tipo, tipo_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Tipo de Flora ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.tipos_flora SET tipo=?,vigente=? WHERE id=?",
+        (tipo.tipo, tipo.vigente, tipo_id),
+        escribir=True,
     )
-    if not paciente:
-        raise HTTPException(status_code=404, detail="Paciente no encontrado.")
-    muestra = await buscar_uno(
-        "SELECT * FROM dbo.muestras WHERE id=?", (estudio["muestra_id"],)
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Tipo de Flora no encontrada.")
+    actualizado = await sql(
+        "SELECT id,tipo,vigente FROM dbo.tipos_flora WHERE id=?", (tipo_id,), uno=True
     )
-    centro = await buscar_uno(
-        "SELECT * FROM dbo.centros_salud WHERE id=?",
-        (estudio["centro_salud_id"],),
-    )
-    if estudio["tipo_estudio"] == "Biopsia":
-        resultado = await buscar_uno(
-            "SELECT * FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
-            (codigo,),
+    return TipoFloraMicrobiana(**actualizado)
+
+
+@api.delete("/tipos-flora/{tipo_id}")
+async def eliminar_tipo_flora(
+    tipo_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql("SELECT id FROM dbo.tipos_flora WHERE id=?", (tipo_id,), uno=True):
+        raise HTTPException(status_code=404, detail="Tipo de Flora no encontrada.")
+    if await sql(
+        "SELECT TOP 1 estudio_codigo FROM dbo.resultados_citologia "
+        "WHERE flora_microbiana_id=?",
+        (tipo_id,),
+        uno=True,
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar: está asignada a resultados de citología.",
         )
-    else:
-        resultado = await buscar_uno(
-            "SELECT * FROM dbo.resultados_citologia WHERE estudio_codigo=?",
-            (codigo,),
-        )
-    return {
-        "estudio": estudio,
-        "paciente": paciente,
-        "muestra": muestra,
-        "centro_salud": centro,
-        "resultado": resultado,
-    }
+    await sql("DELETE FROM dbo.tipos_flora WHERE id=?", (tipo_id,), escribir=True)
+    return {"ok": True}
 
 
-def _crear_codigo_estudio(tipo_estudio: str) -> str:
-    return "B" if tipo_estudio == "Biopsia" else "C"
+# ----------------------------- DIAGNÓSTICOS -----------------------------
+@api.get("/diagnosticos")
+async def listar_diagnosticos(
+    vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(obtener_usuario_actual),
+):
+    where = " WHERE vigente=?" if vigente is not None else ""
+    params: tuple[Any, ...] = (vigente,) if vigente is not None else ()
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.diagnosticos{where}", params, uno=True
+    )
+    filas = await sql(
+        f"SELECT id,diagnostico,vigente FROM dbo.diagnosticos{where} "
+        "ORDER BY diagnostico ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
 
 
+@api.post("/diagnosticos", response_model=Diagnostico)
+async def crear_diagnostico(
+    diagnostico: DiagnosticoCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.diagnosticos WHERE diagnostico=?",
+        (diagnostico.diagnostico,),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Diagnóstico ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.diagnosticos(diagnostico,vigente) "
+        "OUTPUT INSERTED.id,INSERTED.diagnostico,INSERTED.vigente VALUES(?,?)",
+        (diagnostico.diagnostico, diagnostico.vigente),
+        uno=True,
+        escribir=True,
+    )
+    return Diagnostico(**creado)
+
+
+@api.put("/diagnosticos/{diag_id}", response_model=Diagnostico)
+async def actualizar_diagnostico(
+    diag_id: str,
+    diagnostico: DiagnosticoCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.diagnosticos WHERE diagnostico=? AND id<>?",
+        (diagnostico.diagnostico, diag_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Diagnóstico ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.diagnosticos SET diagnostico=?,vigente=? WHERE id=?",
+        (diagnostico.diagnostico, diagnostico.vigente, diag_id),
+        escribir=True,
+    )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Diagnóstico no encontrado.")
+    actualizado = await sql(
+        "SELECT id,diagnostico,vigente FROM dbo.diagnosticos WHERE id=?",
+        (diag_id,),
+        uno=True,
+    )
+    return Diagnostico(**actualizado)
+
+
+@api.delete("/diagnosticos/{diag_id}")
+async def eliminar_diagnostico(
+    diag_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql(
+        "SELECT id FROM dbo.diagnosticos WHERE id=?", (diag_id,), uno=True
+    ):
+        raise HTTPException(status_code=404, detail="Diagnóstico no encontrado.")
+    await sql("DELETE FROM dbo.diagnosticos WHERE id=?", (diag_id,), escribir=True)
+    return {"ok": True}
+
+
+# ----------------------------- BETHESDA -----------------------------
+@api.get("/bethesda")
+async def listar_bethesda(
+    vigente: Optional[bool] = None,
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(obtener_usuario_actual),
+):
+    where = " WHERE vigente=?" if vigente is not None else ""
+    params: tuple[Any, ...] = (vigente,) if vigente is not None else ()
+    conteo = await sql(
+        f"SELECT COUNT_BIG(*) AS total FROM dbo.bethesda{where}", params, uno=True
+    )
+    filas = await sql(
+        f"SELECT id,tipo,vigente FROM dbo.bethesda{where} "
+        "ORDER BY tipo ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*params, (pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
+
+
+@api.post("/bethesda", response_model=Bethesda)
+async def crear_bethesda(
+    bethesda: BethesdaCreate, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if await sql(
+        "SELECT id FROM dbo.bethesda WHERE tipo=?", (bethesda.tipo,), uno=True
+    ):
+        raise HTTPException(status_code=400, detail="Bethesda ya existe.")
+    creado = await sql(
+        "INSERT INTO dbo.bethesda(tipo,vigente) "
+        "OUTPUT INSERTED.id,INSERTED.tipo,INSERTED.vigente VALUES(?,?)",
+        (bethesda.tipo, bethesda.vigente),
+        uno=True,
+        escribir=True,
+    )
+    return Bethesda(**creado)
+
+
+@api.put("/bethesda/{beth_id}", response_model=Bethesda)
+async def actualizar_bethesda(
+    beth_id: str,
+    bethesda: BethesdaCreate,
+    _: dict = Depends(requerir_roles("Administrador")),
+):
+    if await sql(
+        "SELECT id FROM dbo.bethesda WHERE tipo=? AND id<>?",
+        (bethesda.tipo, beth_id),
+        uno=True,
+    ):
+        raise HTTPException(status_code=400, detail="Bethesda ya existe.")
+    afectadas = await sql(
+        "UPDATE dbo.bethesda SET tipo=?,vigente=? WHERE id=?",
+        (bethesda.tipo, bethesda.vigente, beth_id),
+        escribir=True,
+    )
+    if afectadas == 0:
+        raise HTTPException(status_code=404, detail="Bethesda no encontrado.")
+    actualizado = await sql(
+        "SELECT id,tipo,vigente FROM dbo.bethesda WHERE id=?", (beth_id,), uno=True
+    )
+    return Bethesda(**actualizado)
+
+
+@api.delete("/bethesda/{beth_id}")
+async def eliminar_bethesda(
+    beth_id: str, _: dict = Depends(requerir_roles("Administrador"))
+):
+    if not await sql("SELECT id FROM dbo.bethesda WHERE id=?", (beth_id,), uno=True):
+        raise HTTPException(status_code=404, detail="Bethesda no encontrado.")
+    await sql("DELETE FROM dbo.bethesda WHERE id=?", (beth_id,), escribir=True)
+    return {"ok": True}
+
+
+# ----------------------------- ESTUDIOS -----------------------------
 def _reservar_codigo_estudio(tipo_estudio: str, ahora: datetime) -> str:
-    prefijo = _crear_codigo_estudio(tipo_estudio)
+    prefijo = "B" if tipo_estudio == "Biopsia" else "C"
     anio = ahora.year
-    conexion = _abrir_conexion()
+    conexion = _conectar()
     try:
         cursor = conexion.cursor()
         cursor.execute(
@@ -1352,143 +1552,235 @@ def _reservar_codigo_estudio(tipo_estudio: str, ahora: datetime) -> str:
         conexion.close()
 
 
+@api.get("/estudios")
+async def listar_estudios(
+    pag: int = Query(1, ge=1),
+    tam: int = Query(20, ge=1, le=100),
+    _: dict = Depends(obtener_usuario_actual),
+):
+    conteo = await sql("SELECT COUNT_BIG(*) AS total FROM dbo.estudios", uno=True)
+    filas = await sql(
+        "SELECT codigo,tipo_estudio,paciente_ci,muestra_id,tarifa_id,cantidad,"
+        "precio_final,medico_solicitante,centro_salud_id,cod_factura_centro,"
+        "fecha_recepcion,hora_recepcion FROM dbo.estudios "
+        "ORDER BY fecha_recepcion DESC,codigo DESC "
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        ((pag - 1) * tam, tam),
+    )
+    return paginar(filas, int(conteo["total"]), pag, tam)
+
+
+@api.get("/estudios/{codigo}")
+async def obtener_estudio(
+    codigo: str, _: dict = Depends(obtener_usuario_actual)
+):
+    estudio = await sql(
+        "SELECT * FROM dbo.estudios WHERE codigo=?", (codigo,), uno=True
+    )
+    if not estudio:
+        raise HTTPException(status_code=404, detail="Estudio no encontrado.")
+    paciente = await sql(
+        "SELECT * FROM dbo.pacientes WHERE ci=?", (estudio["paciente_ci"],), uno=True
+    )
+    if not paciente:
+        raise HTTPException(status_code=404, detail="Paciente no encontrado.")
+    muestra = await sql(
+        "SELECT * FROM dbo.muestras WHERE id=?", (estudio["muestra_id"],), uno=True
+    )
+    centro = await sql(
+        "SELECT * FROM dbo.centros_salud WHERE id=?",
+        (estudio["centro_salud_id"],),
+        uno=True,
+    )
+    tabla_resultado = (
+        "dbo.resultados_biopsia"
+        if estudio["tipo_estudio"] == "Biopsia"
+        else "dbo.resultados_citologia"
+    )
+    resultado = await sql(
+        f"SELECT * FROM {tabla_resultado} WHERE estudio_codigo=?",
+        (codigo,),
+        uno=True,
+    )
+    return {
+        "estudio": estudio,
+        "paciente": paciente,
+        "muestra": muestra,
+        "centro_salud": centro,
+        "resultado": resultado,
+    }
+
+
 @api.post("/estudios", response_model=Estudio)
 async def crear_estudio(
-    estudio: EstudioCreate, actual: dict = Depends(obtener_usuario_actual)
+    estudio: EstudioCreate,
+    _: dict = Depends(requerir_roles("Administrador", "Recepcionista")),
 ):
-    if actual["rol"] not in {"Administrador", "Recepcionista"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    if not await _existe(
-        "SELECT ci FROM dbo.pacientes WHERE ci=?", (estudio.paciente_ci,)
+    if not await sql(
+        "SELECT ci FROM dbo.pacientes WHERE ci=?", (estudio.paciente_ci,), uno=True
     ):
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
-    muestra = await buscar_uno(
+    muestra = await sql(
         "SELECT id,tipo_estudio FROM dbo.muestras WHERE id=?",
         (estudio.muestra_id,),
+        uno=True,
     )
     if not muestra:
         raise HTTPException(status_code=404, detail="Muestra no encontrada.")
-    tarifa = await buscar_uno(
-        "SELECT id,muestra_id FROM dbo.tarifas WHERE id=?", (estudio.tarifa_id,)
+    tarifa = await sql(
+        "SELECT id,muestra_id FROM dbo.tarifas WHERE id=?",
+        (estudio.tarifa_id,),
+        uno=True,
     )
     if not tarifa or tarifa["muestra_id"] != estudio.muestra_id:
         raise HTTPException(
             status_code=400, detail="La tarifa no corresponde a la muestra."
         )
-    if not await _existe(
+    if not await sql(
         "SELECT id FROM dbo.centros_salud WHERE id=?",
         (estudio.centro_salud_id,),
+        uno=True,
     ):
-        raise HTTPException(
-            status_code=404, detail="Centro de salud no encontrado."
-        )
+        raise HTTPException(status_code=404, detail="Centro de salud no encontrado.")
     if muestra["tipo_estudio"] != estudio.tipo_estudio:
         raise HTTPException(
-            status_code=400,
-            detail="El tipo de estudio no corresponde a la muestra.",
+            status_code=400, detail="El tipo de estudio no corresponde a la muestra."
         )
     if estudio.cantidad < 1:
-        raise HTTPException(status_code=422, detail="cantidad debe ser mayor que cero.")
+        raise HTTPException(
+            status_code=422, detail="cantidad debe ser mayor que cero."
+        )
+
     ahora = datetime.now(timezone.utc)
     codigo = await asyncio.to_thread(
         _reservar_codigo_estudio, estudio.tipo_estudio, ahora
     )
-    datos = _serializar_modelo(estudio)
-    datos.update(
-        {
-            "codigo": codigo,
-            "fecha_recepcion": ahora.date().isoformat(),
-            "hora_recepcion": ahora.time().replace(microsecond=0).isoformat(),
-        }
+    fecha_recepcion = ahora.strftime("%Y-%m-%d")
+    hora_recepcion = ahora.strftime("%H:%M:%S")
+    await sql(
+        "INSERT INTO dbo.estudios(codigo,tipo_estudio,paciente_ci,muestra_id,"
+        "tarifa_id,cantidad,precio_final,medico_solicitante,centro_salud_id,"
+        "cod_factura_centro,fecha_recepcion,hora_recepcion) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            codigo,
+            estudio.tipo_estudio,
+            estudio.paciente_ci,
+            estudio.muestra_id,
+            estudio.tarifa_id,
+            estudio.cantidad,
+            estudio.precio_final,
+            estudio.medico_solicitante,
+            estudio.centro_salud_id,
+            estudio.cod_factura_centro,
+            fecha_recepcion,
+            hora_recepcion,
+        ),
+        escribir=True,
     )
-    columnas = (
-        "codigo", "tipo_estudio", "paciente_ci", "muestra_id", "tarifa_id",
-        "cantidad", "precio_final", "medico_solicitante", "centro_salud_id",
-        "cod_factura_centro", "fecha_recepcion", "hora_recepcion",
+    return Estudio(
+        **estudio.model_dump(),
+        codigo=codigo,
+        fecha_recepcion=fecha_recepcion,
+        hora_recepcion=hora_recepcion,
     )
-    consulta, parametros = _crear_insert(
-        "estudios", {campo: datos[campo] for campo in columnas}
-    )
-    await ejecutar_cambio(consulta, parametros)
-    return Estudio(**datos)
 
 
-@api.post(
-    "/resultados/biopsia",
-    response_model=ResultadoBiopsia,
-)
+# ----------------------------- RESULTADOS BIOPSIA -----------------------------
+@api.post("/resultados/biopsia", response_model=ResultadoBiopsia)
 async def crear_resultado_biopsia(
     resultado: ResultadoBiopsiaCreate,
-    actual: dict = Depends(obtener_usuario_actual),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if actual["rol"] not in {"Medico", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    estudio = await buscar_uno(
+    estudio = await sql(
         "SELECT tipo_estudio FROM dbo.estudios WHERE codigo=?",
         (resultado.estudio_codigo,),
+        uno=True,
     )
     if not estudio:
         raise HTTPException(status_code=404, detail="Estudio no encontrado.")
     if estudio["tipo_estudio"] != "Biopsia":
         raise HTTPException(status_code=400, detail="El estudio no es una biopsia.")
-    if await _existe(
+    if await sql(
         "SELECT estudio_codigo FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
         (resultado.estudio_codigo,),
+        uno=True,
     ):
         raise HTTPException(status_code=400, detail="Resultado ya existe.")
+
     ahora = datetime.now(timezone.utc)
-    datos = _serializar_modelo(resultado)
-    datos.update(
-        {
-            "fecha_llenado": ahora.date().isoformat(),
-            "hora_llenado": ahora.time().replace(microsecond=0).isoformat(),
-            "usuario_id": actual["id"],
-            "finalizado": False,
-        }
+    fecha_llenado = ahora.strftime("%Y-%m-%d")
+    hora_llenado = ahora.strftime("%H:%M:%S")
+    await sql(
+        "INSERT INTO dbo.resultados_biopsia(estudio_codigo,material,"
+        "diagnostico_clinico,examen_macroscopico,examen_microscopico,"
+        "diagnostico,sugerencias,fecha_llenado,hora_llenado,usuario_id,finalizado) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,0)",
+        (
+            resultado.estudio_codigo,
+            resultado.material,
+            resultado.diagnostico_clinico,
+            resultado.examen_macroscopico,
+            resultado.examen_microscopico,
+            resultado.diagnostico,
+            resultado.sugerencias,
+            fecha_llenado,
+            hora_llenado,
+            actual["id"],
+        ),
+        escribir=True,
     )
-    consulta, parametros = _crear_insert("resultados_biopsia", datos)
-    await ejecutar_cambio(consulta, parametros)
-    return ResultadoBiopsia(**datos)
+    return ResultadoBiopsia(
+        **resultado.model_dump(),
+        fecha_llenado=fecha_llenado,
+        hora_llenado=hora_llenado,
+        usuario_id=actual["id"],
+        finalizado=False,
+    )
 
 
-@api.put(
-    "/resultados/biopsia/{estudio_codigo}",
-    response_model=ResultadoBiopsia,
-)
+@api.put("/resultados/biopsia/{estudio_codigo}", response_model=ResultadoBiopsia)
 async def actualizar_resultado_biopsia(
     estudio_codigo: str,
     resultado: ResultadoBiopsiaCreate,
-    actual: dict = Depends(obtener_usuario_actual),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if actual["rol"] not in {"Medico", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    existente = await buscar_uno(
+    existente = await sql(
         "SELECT finalizado FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
     if existente and existente["finalizado"]:
         raise HTTPException(
             status_code=400,
             detail="El resultado ya fue finalizado y no puede ser editado.",
         )
+
     ahora = datetime.now(timezone.utc)
-    datos = _serializar_modelo(resultado)
-    datos.update(
-        {
-            "fecha_llenado": ahora.date().isoformat(),
-            "hora_llenado": ahora.time().replace(microsecond=0).isoformat(),
-            "usuario_id": actual["id"],
-        }
+    afectadas = await sql(
+        "UPDATE dbo.resultados_biopsia SET material=?,diagnostico_clinico=?,"
+        "examen_macroscopico=?,examen_microscopico=?,diagnostico=?,sugerencias=?,"
+        "fecha_llenado=?,hora_llenado=?,usuario_id=? WHERE estudio_codigo=?",
+        (
+            resultado.material,
+            resultado.diagnostico_clinico,
+            resultado.examen_macroscopico,
+            resultado.examen_microscopico,
+            resultado.diagnostico,
+            resultado.sugerencias,
+            ahora.strftime("%Y-%m-%d"),
+            ahora.strftime("%H:%M:%S"),
+            actual["id"],
+            estudio_codigo,
+        ),
+        escribir=True,
     )
-    datos.pop("estudio_codigo", None)
-    consulta, parametros = _crear_update(
-        "resultados_biopsia", "estudio_codigo", estudio_codigo, datos
-    )
-    if await ejecutar_cambio(consulta, parametros) == 0:
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Resultado no encontrado.")
-    actualizado = await buscar_uno(
+    actualizado = await sql(
         "SELECT * FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
     return ResultadoBiopsia(**actualizado)
 
@@ -1498,104 +1790,125 @@ async def finalizar_resultado_biopsia(
     estudio_codigo: str,
     _: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if await ejecutar_cambio(
+    afectadas = await sql(
         "UPDATE dbo.resultados_biopsia SET finalizado=1 WHERE estudio_codigo=?",
         (estudio_codigo,),
-    ) == 0:
+        escribir=True,
+    )
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Resultado no encontrado.")
-    resultado = await buscar_uno(
+    actualizado = await sql(
         "SELECT * FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
-    return ResultadoBiopsia(**resultado)
+    return ResultadoBiopsia(**actualizado)
 
 
-@api.post(
-    "/resultados/citologia",
-    response_model=ResultadoCitologia,
-)
+# ----------------------------- RESULTADOS CITOLOGÍA -----------------------------
+@api.post("/resultados/citologia", response_model=ResultadoCitologia)
 async def crear_resultado_citologia(
     resultado: ResultadoCitologiaCreate,
-    actual: dict = Depends(obtener_usuario_actual),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if actual["rol"] not in {"Medico", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    estudio = await buscar_uno(
+    estudio = await sql(
         "SELECT tipo_estudio FROM dbo.estudios WHERE codigo=?",
         (resultado.estudio_codigo,),
+        uno=True,
     )
     if not estudio:
         raise HTTPException(status_code=404, detail="Estudio no encontrado.")
     if estudio["tipo_estudio"] != "Citologia":
         raise HTTPException(status_code=400, detail="El estudio no es una citología.")
-    if not await _existe(
+    if not await sql(
         "SELECT id FROM dbo.tipos_flora WHERE id=?",
         (resultado.flora_microbiana_id,),
+        uno=True,
     ):
         raise HTTPException(status_code=404, detail="Tipo de flora no encontrado.")
-    if await _existe(
+    if await sql(
         "SELECT estudio_codigo FROM dbo.resultados_citologia WHERE estudio_codigo=?",
         (resultado.estudio_codigo,),
+        uno=True,
     ):
-        raise HTTPException(status_code=400, detail="Resultado ya existe")
+        raise HTTPException(status_code=400, detail="Resultado ya existe.")
+
     ahora = datetime.now(timezone.utc)
-    datos = _serializar_modelo(resultado)
-    datos.update(
-        {
-            "fecha_llenado": ahora.date().isoformat(),
-            "hora_llenado": ahora.time().replace(microsecond=0).isoformat(),
-            "usuario_id": actual["id"],
-            "finalizado": False,
-        }
+    fecha_llenado = ahora.strftime("%Y-%m-%d")
+    hora_llenado = ahora.strftime("%H:%M:%S")
+    await sql(
+        "INSERT INTO dbo.resultados_citologia(estudio_codigo,resultado_muestra,"
+        "causa_insatisfactorio,diagnostico_clinico,bethesda,flora_microbiana_id,"
+        "diagnostico,sugerencias,fecha_llenado,hora_llenado,usuario_id,finalizado) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
+        (
+            resultado.estudio_codigo,
+            resultado.resultado_muestra,
+            resultado.causa_insatisfactorio,
+            resultado.diagnostico_clinico,
+            json.dumps(resultado.bethesda, ensure_ascii=False),
+            resultado.flora_microbiana_id,
+            resultado.diagnostico,
+            resultado.sugerencias,
+            fecha_llenado,
+            hora_llenado,
+            actual["id"],
+        ),
+        escribir=True,
     )
-    consulta, parametros = _crear_insert("resultados_citologia", datos)
-    await ejecutar_cambio(consulta, parametros)
-    return ResultadoCitologia(**resultado.model_dump(), **{
-        "fecha_llenado": datos["fecha_llenado"],
-        "hora_llenado": datos["hora_llenado"],
-        "usuario_id": datos["usuario_id"],
-        "finalizado": False,
-    })
+    return ResultadoCitologia(
+        **resultado.model_dump(),
+        fecha_llenado=fecha_llenado,
+        hora_llenado=hora_llenado,
+        usuario_id=actual["id"],
+        finalizado=False,
+    )
 
 
-@api.put(
-    "/resultados/citologia/{estudio_codigo}",
-    response_model=ResultadoCitologia,
-)
+@api.put("/resultados/citologia/{estudio_codigo}", response_model=ResultadoCitologia)
 async def actualizar_resultado_citologia(
     estudio_codigo: str,
     resultado: ResultadoCitologiaCreate,
-    actual: dict = Depends(obtener_usuario_actual),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if actual["rol"] not in {"Medico", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado")
-    existente = await buscar_uno(
+    existente = await sql(
         "SELECT finalizado FROM dbo.resultados_citologia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
     if existente and existente["finalizado"]:
         raise HTTPException(
             status_code=400,
             detail="El resultado ya fue finalizado y no puede ser editado.",
         )
+
     ahora = datetime.now(timezone.utc)
-    datos = _serializar_modelo(resultado)
-    datos.update(
-        {
-            "fecha_llenado": ahora.date().isoformat(),
-            "hora_llenado": ahora.time().replace(microsecond=0).isoformat(),
-            "usuario_id": actual["id"],
-        }
+    afectadas = await sql(
+        "UPDATE dbo.resultados_citologia SET resultado_muestra=?,"
+        "causa_insatisfactorio=?,diagnostico_clinico=?,bethesda=?,"
+        "flora_microbiana_id=?,diagnostico=?,sugerencias=?,fecha_llenado=?,"
+        "hora_llenado=?,usuario_id=? WHERE estudio_codigo=?",
+        (
+            resultado.resultado_muestra,
+            resultado.causa_insatisfactorio,
+            resultado.diagnostico_clinico,
+            json.dumps(resultado.bethesda, ensure_ascii=False),
+            resultado.flora_microbiana_id,
+            resultado.diagnostico,
+            resultado.sugerencias,
+            ahora.strftime("%Y-%m-%d"),
+            ahora.strftime("%H:%M:%S"),
+            actual["id"],
+            estudio_codigo,
+        ),
+        escribir=True,
     )
-    datos.pop("estudio_codigo", None)
-    consulta, parametros = _crear_update(
-        "resultados_citologia", "estudio_codigo", estudio_codigo, datos
-    )
-    if await ejecutar_cambio(consulta, parametros) == 0:
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Resultado no encontrado.")
-    actualizado = await buscar_uno(
+    actualizado = await sql(
         "SELECT * FROM dbo.resultados_citologia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
     return ResultadoCitologia(**actualizado)
 
@@ -1605,19 +1918,23 @@ async def finalizar_resultado_citologia(
     estudio_codigo: str,
     _: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    if await ejecutar_cambio(
+    afectadas = await sql(
         "UPDATE dbo.resultados_citologia SET finalizado=1 WHERE estudio_codigo=?",
         (estudio_codigo,),
-    ) == 0:
+        escribir=True,
+    )
+    if afectadas == 0:
         raise HTTPException(status_code=404, detail="Resultado no encontrado.")
-    resultado = await buscar_uno(
+    actualizado = await sql(
         "SELECT * FROM dbo.resultados_citologia WHERE estudio_codigo=?",
         (estudio_codigo,),
+        uno=True,
     )
-    return ResultadoCitologia(**resultado)
+    return ResultadoCitologia(**actualizado)
 
 
-def _obtener_rango_reporte(
+# ----------------------------- REPORTES -----------------------------
+def obtener_rango_reporte(
     periodo: str, desde: Optional[str], hasta: Optional[str]
 ) -> tuple[date, date]:
     if desde and hasta:
@@ -1642,51 +1959,44 @@ def _obtener_rango_reporte(
         return inicio, inicio + timedelta(days=6)
     if periodo == "mensual":
         inicio = hoy.replace(day=1)
-        if inicio.month == 12:
-            siguiente = date(inicio.year + 1, 1, 1)
-        else:
-            siguiente = date(inicio.year, inicio.month + 1, 1)
+        siguiente = (
+            date(inicio.year + 1, 1, 1)
+            if inicio.month == 12
+            else date(inicio.year, inicio.month + 1, 1)
+        )
         return inicio, siguiente - timedelta(days=1)
     if periodo == "rango":
         raise HTTPException(
-            status_code=400, detail="Para el período rango se requieren desde y hasta."
+            status_code=400,
+            detail="Para el período rango se requieren desde y hasta.",
         )
     raise HTTPException(status_code=400, detail="Período inválido.")
 
 
-def _calcular_totales_reporte(registros: list[dict]) -> dict:
-    citologias = [
-        registro for registro in registros if registro["tipo_estudio"] == "Citologia"
-    ]
-    biopsias = [
-        registro for registro in registros if registro["tipo_estudio"] == "Biopsia"
-    ]
+def calcular_totales_reporte(registros: list[dict]) -> dict:
+    citologias = [r for r in registros if r["tipo_estudio"] == "Citologia"]
+    biopsias = [r for r in registros if r["tipo_estudio"] == "Biopsia"]
     return {
         "estudios": len(registros),
         "citologias": len(citologias),
         "biopsias": len(biopsias),
-        "cantidad": sum(registro["cantidad"] for registro in registros),
-        "monto": round(sum(registro["total"] for registro in registros), 2),
-        "monto_citologias": round(
-            sum(registro["total"] for registro in citologias), 2
-        ),
-        "monto_biopsias": round(sum(registro["total"] for registro in biopsias), 2),
+        "cantidad": sum(r["cantidad"] for r in registros),
+        "monto": round(sum(r["total"] for r in registros), 2),
+        "monto_citologias": round(sum(r["total"] for r in citologias), 2),
+        "monto_biopsias": round(sum(r["total"] for r in biopsias), 2),
     }
 
 
 @api.get("/reportes/registradores")
 async def listar_registradores_reporte(
-    actual: dict = Depends(obtener_usuario_actual),
+    _: dict = Depends(requerir_roles("Estadistica", "Administrador")),
 ):
-    if actual["rol"] not in {"Estadistica", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    return await buscar_todos(
+    return await sql(
         "SELECT DISTINCT u.id,u.nombre,u.rol FROM dbo.usuarios u "
         "INNER JOIN ("
         "SELECT usuario_id FROM dbo.resultados_biopsia "
         "UNION SELECT usuario_id FROM dbo.resultados_citologia"
-        ") r ON r.usuario_id=u.id ORDER BY u.nombre",
-        (),
+        ") r ON r.usuario_id=u.id ORDER BY u.nombre"
     )
 
 
@@ -1698,31 +2008,30 @@ async def generar_reporte(
     centro_salud_id: Optional[str] = None,
     tipo_estudio: Optional[Literal["Biopsia", "Citologia"]] = None,
     registrador_id: Optional[str] = None,
-    actual: dict = Depends(obtener_usuario_actual),
+    _: dict = Depends(requerir_roles("Estadistica", "Administrador")),
 ):
-    if actual["rol"] not in {"Estadistica", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado.")
-    inicio, fin = _obtener_rango_reporte(periodo, desde, hasta)
+    inicio, fin = obtener_rango_reporte(periodo, desde, hasta)
     condiciones = ["e.fecha_recepcion BETWEEN ? AND ?"]
-    parametros: list[Any] = [inicio.isoformat(), fin.isoformat()]
+    params: list[Any] = [inicio.isoformat(), fin.isoformat()]
     if centro_salud_id:
         try:
             centro_id_sql = int(centro_salud_id)
         except ValueError:
             raise HTTPException(status_code=400, detail="Centro de salud inválido.")
         condiciones.append("e.centro_salud_id=?")
-        parametros.append(centro_id_sql)
+        params.append(centro_id_sql)
     if tipo_estudio:
         condiciones.append("e.tipo_estudio=?")
-        parametros.append(tipo_estudio)
+        params.append(tipo_estudio)
     if registrador_id:
         try:
             registrador_id_sql = int(registrador_id)
         except ValueError:
             raise HTTPException(status_code=400, detail="Registrador inválido.")
         condiciones.append("u.id=?")
-        parametros.append(registrador_id_sql)
-    filas = await buscar_todos(
+        params.append(registrador_id_sql)
+
+    filas = await sql(
         "SELECT e.codigo,e.tipo_estudio,e.fecha_recepcion,e.cod_factura_centro,"
         "e.cantidad,COALESCE(t.precio,0) AS precio_unitario,"
         "p.apellido_paterno,p.apellido_materno,p.nombres,"
@@ -1741,15 +2050,14 @@ async def generar_reporte(
         "LEFT JOIN dbo.resultados_citologia rc "
         "ON rc.estudio_codigo=e.codigo AND e.tipo_estudio=N'Citologia' "
         "LEFT JOIN dbo.usuarios u ON u.id=COALESCE(rb.usuario_id,rc.usuario_id) "
-        "WHERE "
-        + " AND ".join(condiciones)
-        + " ORDER BY e.fecha_recepcion,e.codigo",
-        tuple(parametros),
+        f"WHERE {' AND '.join(condiciones)} ORDER BY e.fecha_recepcion,e.codigo",
+        tuple(params),
     )
     centro = (
-        await buscar_uno(
+        await sql(
             "SELECT nombre FROM dbo.centros_salud WHERE id=?",
             (int(centro_salud_id),),
+            uno=True,
         )
         if centro_salud_id
         else None
@@ -1767,7 +2075,7 @@ async def generar_reporte(
             )
             if parte
         )
-        identificador_registrador = fila.get("registrador_id")
+        reg_id = fila.get("registrador_id")
         registros.append(
             {
                 "codigo": fila["codigo"],
@@ -1780,34 +2088,26 @@ async def generar_reporte(
                 "cantidad": cantidad,
                 "precio_unitario": precio,
                 "total": cantidad * precio,
-                "registrador_id": (
-                    str(identificador_registrador)
-                    if identificador_registrador is not None
-                    else None
-                ),
+                "registrador_id": str(reg_id) if reg_id is not None else None,
                 "registrador_nombre": fila.get("registrador_nombre"),
                 "resultado_finalizado": bool(fila.get("resultado_finalizado")),
             }
         )
-    citologias = [
-        registro for registro in registros if registro["tipo_estudio"] == "Citologia"
-    ]
-    biopsias = [
-        registro for registro in registros if registro["tipo_estudio"] == "Biopsia"
-    ]
     return {
         "desde": inicio.isoformat(),
         "hasta": fin.isoformat(),
         "centro_salud_id": centro_salud_id,
-        "centro_salud_nombre": centro.get("nombre")
-        if centro
-        else ("Todos los centros de salud" if not centro_salud_id else centro_salud_id),
+        "centro_salud_nombre": (
+            centro["nombre"]
+            if centro
+            else ("Todos los centros de salud" if not centro_salud_id else centro_salud_id)
+        ),
         "tipo_estudio": tipo_estudio,
         "registrador_id": registrador_id,
         "estudios": registros,
-        "citologias": citologias,
-        "biopsias": biopsias,
-        "totales": _calcular_totales_reporte(registros),
+        "citologias": [r for r in registros if r["tipo_estudio"] == "Citologia"],
+        "biopsias": [r for r in registros if r["tipo_estudio"] == "Biopsia"],
+        "totales": calcular_totales_reporte(registros),
     }
 
 
@@ -1815,46 +2115,45 @@ async def generar_reporte(
 async def reporte_estadistica(
     filtro: str,
     centro_salud_codigo: str,
-    fecha: str | None = None,
-    mes: int | None = None,
-    anio: int | None = None,
-    fecha_inicio: str | None = None,
-    fecha_fin: str | None = None,
-    actual: dict = Depends(obtener_usuario_actual),
+    fecha: Optional[str] = None,
+    mes: Optional[int] = None,
+    anio: Optional[int] = None,
+    fecha_inicio: Optional[str] = None,
+    fecha_fin: Optional[str] = None,
+    _: dict = Depends(requerir_roles("Estadistica", "Administrador")),
 ):
-    if actual["rol"] not in {"Estadistica", "Administrador"}:
-        raise HTTPException(status_code=403, detail="No autorizado")
     condiciones = ["e.centro_salud_id=?"]
-    parametros: list[Any] = [centro_salud_codigo]
+    params: list[Any] = [centro_salud_codigo]
     if filtro == "hoy":
         condiciones.append("e.fecha_recepcion=?")
-        parametros.append(datetime.now(timezone.utc).date().isoformat())
+        params.append(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     elif filtro == "dia" and fecha:
         condiciones.append("e.fecha_recepcion=?")
-        parametros.append(fecha)
+        params.append(fecha)
     elif filtro == "mes" and mes and anio:
         condiciones.append("YEAR(e.fecha_recepcion)=? AND MONTH(e.fecha_recepcion)=?")
-        parametros.extend((anio, mes))
+        params.extend((anio, mes))
     elif filtro == "rango" and fecha_inicio and fecha_fin:
         condiciones.append("e.fecha_recepcion BETWEEN ? AND ?")
-        parametros.extend((fecha_inicio, fecha_fin))
+        params.extend((fecha_inicio, fecha_fin))
     else:
-        raise HTTPException(status_code=400, detail="Filtro invalido")
-    filas = await buscar_todos(
+        raise HTTPException(status_code=400, detail="Filtro inválido.")
+
+    filas = await sql(
         "SELECT e.codigo,e.fecha_recepcion,e.tipo_estudio,e.cod_factura_centro,"
         "e.cantidad,COALESCE(t.precio,0) AS precio,p.apellido_paterno,"
         "p.apellido_materno,p.nombres,m.nombre AS nombre_muestra "
         "FROM dbo.estudios e "
         "LEFT JOIN dbo.pacientes p ON p.ci=e.paciente_ci "
         "LEFT JOIN dbo.muestras m ON m.id=e.muestra_id "
-        "LEFT JOIN dbo.tarifas t ON t.id=e.tarifa_id WHERE "
-        + " AND ".join(condiciones)
-        + " ORDER BY e.fecha_recepcion,e.codigo",
-        tuple(parametros),
+        "LEFT JOIN dbo.tarifas t ON t.id=e.tarifa_id "
+        f"WHERE {' AND '.join(condiciones)} ORDER BY e.fecha_recepcion,e.codigo",
+        tuple(params),
     )
-    centro = await buscar_uno(
+    centro = await sql(
         "SELECT nombre FROM dbo.centros_salud WHERE id=?",
         (centro_salud_codigo,),
+        uno=True,
     )
     citologias = []
     biopsias = []
@@ -1879,44 +2178,42 @@ async def reporte_estadistica(
             "total": float(fila["cantidad"] * fila["precio"]),
         }
         (citologias if fila["tipo_estudio"] == "Citologia" else biopsias).append(item)
+
     return {
         "centro_salud": centro["nombre"] if centro else centro_salud_codigo,
         "citologias": citologias,
         "biopsias": biopsias,
-        "total_citologias": sum(item["total"] for item in citologias),
-        "total_biopsias": sum(item["total"] for item in biopsias),
+        "total_citologias": sum(c["total"] for c in citologias),
+        "total_biopsias": sum(b["total"] for b in biopsias),
     }
 
 
+# ----------------------------- INICIO -----------------------------
 @app.on_event("startup")
 async def inicializar_administrador():
-    existente = await buscar_uno(
-        "SELECT id,email,nombre,rol,password_hash,created_at,cu "
-        "FROM dbo.usuarios WHERE email=?",
-        (CORREO_ADMIN,),
+    admin = await sql(
+        "SELECT id,password_hash FROM dbo.usuarios WHERE email=?",
+        (ADMIN_EMAIL,),
+        uno=True,
     )
-    if existente is None:
-        await ejecutar_cambio(
-            "INSERT INTO dbo.usuarios(email,nombre,rol,password_hash) "
-            "VALUES(?,?,?,?)",
-            (
-                CORREO_ADMIN,
-                NOMBRE_ADMIN,
-                "Administrador",
-                hash_password(CLAVE_ADMIN),
-            ),
+    if admin is None:
+        await sql(
+            "INSERT INTO dbo.usuarios(email,nombre,rol,password_hash) VALUES(?,?,?,?)",
+            (ADMIN_EMAIL, ADMIN_NAME, "Administrador", hash_password(ADMIN_PASSWORD)),
+            escribir=True,
         )
-        REGISTRO.info("Se creó el usuario administrador inicial.")
-    elif not verificar_password(CLAVE_ADMIN, existente["password_hash"]):
-        await ejecutar_cambio(
+        logger.info("Se creó el usuario administrador inicial.")
+    elif not verificar_password(ADMIN_PASSWORD, admin["password_hash"]):
+        await sql(
             "UPDATE dbo.usuarios SET password_hash=? WHERE id=?",
-            (hash_password(CLAVE_ADMIN), existente["id"]),
+            (hash_password(ADMIN_PASSWORD), admin["id"]),
+            escribir=True,
         )
-        REGISTRO.info("Se sincronizó la clave del administrador con ADMIN_PASSWORD.")
+        logger.info("Se sincronizó la clave del administrador con ADMIN_PASSWORD.")
 
 
-api_router = api
-app.include_router(api_router)
+app.include_router(api)
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -1931,7 +2228,7 @@ async def manejar_error_interno(request: Request, siguiente):
     try:
         return await siguiente(request)
     except Exception as error:
-        REGISTRO.exception("Error interno en la solicitud SQL.")
+        logger.exception("Error interno en la solicitud SQL.")
         origen = request.headers.get("origin", "*")
         return JSONResponse(
             status_code=500,

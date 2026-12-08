@@ -2,9 +2,11 @@ import ast
 import os
 import unittest
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
 from fastapi import HTTPException
 
 os.environ.setdefault("JWT_SECRET", "valor-de-prueba-no-secreto")
@@ -84,40 +86,27 @@ class PruebasContratoSQL(unittest.TestCase):
     def test_rango_de_fechas_del_reporte_valida_entradas(self):
         for backend in (serverSQL, serverSQL2012):
             self.assertEqual(
-                backend._obtener_rango_reporte(
-                    "rango", "2026-12-01", "2026-12-07"
-                ),
+                backend.obtener_rango_reporte("rango", "2026-12-01", "2026-12-07"),
                 (date(2026, 12, 1), date(2026, 12, 7)),
             )
             with self.assertRaises(HTTPException):
-                backend._obtener_rango_reporte(
-                    "rango", "2026-12-08", "2026-12-07"
-                )
+                backend.obtener_rango_reporte("rango", "2026-12-08", "2026-12-07")
             with self.assertRaises(HTTPException):
-                backend._obtener_rango_reporte("rango", None, None)
+                backend.obtener_rango_reporte("rango", None, None)
 
     def test_sso_acepta_exactamente_sesenta_segundos_y_el_cruce_de_medianoche(self):
         for backend in (serverSQL, serverSQL2012):
             backend.validar_hora_institucional(40, segundos_actuales=100)
             backend.validar_hora_institucional(86350, segundos_actuales=10)
             with self.assertRaises(HTTPException) as contexto:
-                backend.validar_hora_institucional(
-                    39, segundos_actuales=100
-                )
+                backend.validar_hora_institucional(39, segundos_actuales=100)
             self.assertEqual(contexto.exception.status_code, 401)
 
     def test_sso_solo_acepta_origenes_de_cidrs_configurados(self):
-        origen_confiable = SimpleNamespace(
-            client=SimpleNamespace(host="192.0.2.10")
-        )
-        origen_publico = SimpleNamespace(
-            client=SimpleNamespace(host="198.51.100.10")
-        )
+        origen_confiable = SimpleNamespace(client=SimpleNamespace(host="192.0.2.10"))
+        origen_publico = SimpleNamespace(client=SimpleNamespace(host="198.51.100.10"))
         for backend in (serverSQL, serverSQL2012):
-            with patch.dict(
-                os.environ,
-                {"REDES_CONFIABLES_SSO": "192.0.2.0/24"},
-            ):
+            with patch.dict(os.environ, {"REDES_CONFIABLES_SSO": "192.0.2.0/24"}):
                 backend.validar_red_institucional(origen_confiable)
                 with self.assertRaises(HTTPException) as contexto:
                     backend.validar_red_institucional(origen_publico)
@@ -132,11 +121,11 @@ class PruebasContratoSQL(unittest.TestCase):
             esquema = backend.app.openapi()
             ruta = esquema["paths"]["/api/auth/sso"]["post"]
             self.assertIn("requestBody", ruta)
-            modelo = ruta["requestBody"]["content"]["application/json"]["schema"]["$ref"]
-            nombre_modelo = modelo.rsplit("/", 1)[-1]
-            propiedades = esquema["components"]["schemas"][nombre_modelo][
-                "properties"
+            modelo = ruta["requestBody"]["content"]["application/json"]["schema"][
+                "$ref"
             ]
+            nombre_modelo = modelo.rsplit("/", 1)[-1]
+            propiedades = esquema["components"]["schemas"][nombre_modelo]["properties"]
             self.assertTrue({"cu", "nu", "hu", "iu"}.issubset(propiedades))
 
     def test_backends_sql_autonomos_no_importan_otros_backends(self):
@@ -155,16 +144,17 @@ class PruebasContratoSQL(unittest.TestCase):
             self.assertFalse(any(modulo == "backend.server" for modulo in modulos))
             self.assertFalse(any("server_sql_core" in modulo for modulo in modulos))
 
-    def test_puntos_de_entrada_sql_no_importan_el_backend_mongo(self):
+    def test_backends_sql_usan_estructura_directa_sin_abstracciones_innecesarias(self):
         for nombre, controlador in (
             ("serverSQL.py", "ODBC Driver 18 for SQL Server"),
             ("serverSQL2012.py", "ODBC Driver 17 for SQL Server"),
         ):
             contenido = (RAIZ_PROYECTO / "backend" / nombre).read_text(encoding="utf-8")
             self.assertIn(controlador, contenido)
-            self.assertNotIn("backend.server import app", contenido)
-            self.assertNotIn("server_sql_core", contenido)
-            self.assertNotIn("sql_adapter", contenido)
+            self.assertNotIn("registrar_rutas_catalogo", contenido)
+            self.assertNotIn("_filas_a_diccionarios", contenido)
+            self.assertNotIn("_crear_insert", contenido)
+            self.assertNotIn("_crear_update", contenido)
 
     def test_dependencias_sql_no_instalan_motor_ni_pymongo(self):
         archivo = RAIZ_PROYECTO / "backend" / "requirements-sql.txt"
@@ -182,16 +172,14 @@ class PruebasContratoSQL(unittest.TestCase):
         }
         for backend in (serverSQL, serverSQL2012):
             self.assertEqual(
-                backend.crear_respuesta_paginada(
-                    [{"id": "muestra-1"}], 21, 2, 20
-                ),
+                backend.paginar([{"id": "muestra-1"}], 21, 2, 20),
                 esperada,
             )
 
     def test_esquema_sql_usa_ids_enteros_autoincrementales(self):
-        esquema = (
-            RAIZ_PROYECTO / "backend" / "TablasPatologia.sql"
-        ).read_text(encoding="utf-8")
+        esquema = (RAIZ_PROYECTO / "backend" / "TablasPatologia.sql").read_text(
+            encoding="utf-8"
+        )
         for tabla in (
             "usuarios",
             "tipos_muestras",
@@ -220,32 +208,34 @@ class PruebasContratoSQL(unittest.TestCase):
         self.assertNotIn("id nvarchar(36)", esquema)
         self.assertIn("Use una base nueva", esquema)
 
-    def test_backend_sql_devuelve_ids_como_cadenas(self):
+    def test_limpiar_fila_normaliza_ids_decimales_fechas_y_bethesda(self):
         for backend in (serverSQL, serverSQL2012):
-            registro = backend._normalizar_identificadores(
-                {"id": 7, "muestra_id": 12, "nombre": "Muestra"}
+            registro = backend._limpiar_fila(
+                {
+                    "id": 7,
+                    "muestra_id": 12,
+                    "precio": Decimal("45.50"),
+                    "fecha_recepcion": date(2026, 12, 8),
+                    "bethesda": '["NILM"]',
+                }
             )
             self.assertEqual(
                 registro,
-                {"id": "7", "muestra_id": "12", "nombre": "Muestra"},
+                {
+                    "id": "7",
+                    "muestra_id": "12",
+                    "precio": 45.5,
+                    "fecha_recepcion": "2026-12-08",
+                    "bethesda": ["NILM"],
+                },
             )
-
-    def test_insert_sql_obtiene_id_generado_sin_enviarlo(self):
-        for backend in (serverSQL, serverSQL2012):
-            consulta, parametros = backend._crear_insert(
-                "tipos_muestras", {"nombre": "Biopsia"}, devolver_id=True
-            )
-            self.assertIn("OUTPUT INSERTED.id", consulta)
-            self.assertNotIn("[id]", consulta)
-            self.assertEqual(parametros, ("Biopsia",))
 
     def test_cada_backend_usa_su_cadena_de_conexion_independiente(self):
-        from unittest.mock import patch
-
         with patch.dict(
             os.environ,
             {
                 "SQLSERVER_CONNECTION_STRING": "",
+                "SQLSERVER_DRIVER": "",
                 "SQLSERVER_HOST": "sql-pruebas.invalid",
                 "SQLSERVER_DATABASE": "PatologiaDB",
                 "SQLSERVER_USER": "usuario-prueba",
@@ -253,8 +243,10 @@ class PruebasContratoSQL(unittest.TestCase):
                 "SQLSERVER_TRUSTED_AUTH": "false",
             },
         ):
-            cadena_2025 = serverSQL._cadena_conexion()
-            cadena_2012 = serverSQL2012._cadena_conexion()
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("SQLSERVER_DRIVER", None)
+                cadena_2025 = serverSQL._cadena_conexion()
+                cadena_2012 = serverSQL2012._cadena_conexion()
             self.assertIn("ODBC Driver 18 for SQL Server", cadena_2025)
             self.assertIn("Encrypt=yes", cadena_2025)
             self.assertIn("ODBC Driver 17 for SQL Server", cadena_2012)
