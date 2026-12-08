@@ -44,7 +44,7 @@ services:
       dockerfile: Dockerfile.frontend
       args:
         REACT_APP_BASE_PATH: "${REACT_APP_BASE_PATH:-/patologia}"
-        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-http://localhost:8003}
+        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-http://localhost:${BACKEND_PORT:-8003}}
     container_name: patologia-frontend-sql
     restart: unless-stopped    
     depends_on:
