@@ -1,5 +1,6 @@
 /.data/
 .replit
+.replitignore
 replit.md
 replit.nix
 .config/
@@ -63,6 +64,8 @@ __pycache__/
 venv/
 .venv/
 venvsql
+pyproject.toml
+uv.lock
 
 # Development tools
 chainlit.md
