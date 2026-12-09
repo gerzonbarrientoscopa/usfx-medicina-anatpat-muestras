@@ -9,7 +9,7 @@ test("define impresión carta vertical usando toda la hoja", () => {
 
   expect(htmlResultado).toMatch(/@page\s*\{\s*size:\s*letter portrait;\s*margin:\s*0;/);
   expect(htmlResultado).toMatch(/\.report\s*\{[^}]*min-height:\s*11in;/);
-  expect(htmlResultado).toMatch(/\.signature-footer\s*\{[^}]*2cm/);
+  expect(htmlResultado).toMatch(/\.signature-footer\s*\{[^}]*margin-top:\s*2cm;/);
 });
 
 test.each([

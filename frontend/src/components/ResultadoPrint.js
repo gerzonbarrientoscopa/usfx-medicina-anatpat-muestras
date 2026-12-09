@@ -218,7 +218,7 @@ export function generarHTMLResultado(resultado = {}) {
   .bethesda-option.is-selected { border-color: #7a2035; background: #f7f1f2; font-weight: 700; }
   .checkbox { flex: 0 0 13px; width: 13px; height: 13px; border: 1px solid #555; text-align: center; font: 700 9px/12px Arial, sans-serif; }
   .muted-value { color: #62686b; font-style: italic; }
-  .signature-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-top: calc(34px + 2cm); break-inside: avoid; }
+  .signature-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-top: 2cm; break-inside: avoid; }
   .signature { min-width: 190px; text-align: center; color: #41494d; font-size: 9pt; }
   .signature-line { margin-bottom: 5px; border-top: 1px solid #252a2d; }
   .signature small { font-size: 8pt; }
