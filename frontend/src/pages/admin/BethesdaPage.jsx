@@ -11,10 +11,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { useConfirmacion } from "@/contexts/ConfirmacionContext";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 
 export const BethesdaPage = () => {
+  const confirmar = useConfirmacion();
   const [bethesda, setBethesda] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingBeth, setEditingBeth] = useState(null);
@@ -66,14 +68,19 @@ export const BethesdaPage = () => {
   };
 
   const handleDelete = async (beth) => {
-    if (window.confirm("¿Eliminar Bethesda?")) {
-      try {
-        await apiClient.delete(`/bethesda/${beth.id}`);
-        toast.success("Bethesda eliminado.");
-        fetchBethesda();
-      } catch (error) {
-        toast.error("Error al eliminar.");
-      }
+    const confirmado = await confirmar({
+      titulo: "Eliminar Bethesda",
+      descripcion: "Se eliminará el elemento del catálogo Bethesda. Esta acción no se puede deshacer.",
+      textoConfirmar: "Eliminar",
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/bethesda/${beth.id}`);
+      toast.success("Bethesda eliminado.");
+      fetchBethesda();
+    } catch (error) {
+      toast.error("Error al eliminar.");
     }
   };
 

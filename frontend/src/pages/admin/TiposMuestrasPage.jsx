@@ -12,11 +12,13 @@ import {
   DialogTrigger,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { useConfirmacion } from "@/contexts/ConfirmacionContext";
 import { toast } from "sonner";
 import { Plus, ChevronLeft } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export const TiposMuestrasPage = () => {
+  const confirmar = useConfirmacion();
   const [tiposMuestras, setTiposMuestras] = useState([]);
   const [muestras, setMuestras] = useState([]);
   const [tarifas, setTarifas] = useState([]);
@@ -195,45 +197,60 @@ export const TiposMuestrasPage = () => {
   };
 
   const handleDeleteTipo = async (tipo) => {
-    if (window.confirm("¿Eliminar tipo de muestra?")) {
-      try {
-        await apiClient.delete(`/tipos-muestras/${tipo.id}`);
-        toast.success("Eliminado.");
-        fetchTiposMuestras();
-        if (selectedTipo?.id === tipo.id) {
-          setSelectedTipo(null);
-          setActiveTab("tipos");
-        }
-      } catch (error) {
-        toast.error("Error al eliminar.");
+    const confirmado = await confirmar({
+      titulo: "Eliminar tipo de muestra",
+      descripcion: "Se eliminará el tipo de muestra. Esta acción no se puede deshacer.",
+      textoConfirmar: "Eliminar",
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/tipos-muestras/${tipo.id}`);
+      toast.success("Tipo de muestra eliminado.");
+      fetchTiposMuestras();
+      if (selectedTipo?.id === tipo.id) {
+        setSelectedTipo(null);
+        setActiveTab("tipos");
       }
+    } catch (error) {
+      toast.error("Error al eliminar.");
     }
   };
 
   const handleDeleteMuestra = async (muestra) => {
-    if (window.confirm("¿Eliminar muestra?")) {
-      try {
-        await apiClient.delete(`/muestras/${muestra.id}`);
-        toast.success("Eliminado.");
-        fetchMuestras(selectedTipo.id);
-        if (selectedMuestra?.id === muestra.id) {
-          setSelectedMuestra(null);
-        }
-      } catch (error) {
-        toast.error("Error al eliminar.");
+    const confirmado = await confirmar({
+      titulo: "Eliminar muestra",
+      descripcion: "Se eliminará la muestra. Esta acción no se puede deshacer.",
+      textoConfirmar: "Eliminar",
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/muestras/${muestra.id}`);
+      toast.success("Muestra eliminada.");
+      fetchMuestras(selectedTipo.id);
+      if (selectedMuestra?.id === muestra.id) {
+        setSelectedMuestra(null);
       }
+    } catch (error) {
+      toast.error("Error al eliminar.");
     }
   };
 
   const handleDeleteTarifa = async (tarifa) => {
-    if (window.confirm("¿Eliminar tarifa?")) {
-      try {
-        await apiClient.delete(`/tarifas/${tarifa.id}`);
-        toast.success("Eliminado");
-        fetchTarifas(selectedMuestra.id);
-      } catch (error) {
-        toast.error("Error al eliminar");
-      }
+    const confirmado = await confirmar({
+      titulo: "Eliminar tarifa",
+      descripcion: "Se eliminará la tarifa. Esta acción no se puede deshacer.",
+      textoConfirmar: "Eliminar",
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/tarifas/${tarifa.id}`);
+      toast.success("Tarifa eliminada.");
+      fetchTarifas(selectedMuestra.id);
+    } catch (error) {
+      toast.error("Error al eliminar");
     }
   };
 

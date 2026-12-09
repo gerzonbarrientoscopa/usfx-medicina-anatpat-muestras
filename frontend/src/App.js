@@ -1,8 +1,9 @@
 import React from "react";
 import { BrowserRouter } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { ConfirmacionProvider } from "@/contexts/ConfirmacionContext";
 import { AppRoutes } from "@/routes/AppRoutes";
-import { Toaster } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import PaginaErrorAccesoInstitucional from "@/pages/PaginaErrorAccesoInstitucional";
 import "./App.css";
 
@@ -26,10 +27,12 @@ function App() {
 
   return (
     <AuthProvider>
-      <BrowserRouter basename={rutaBase || undefined}>
-        <ContenidoAplicacion />
-        <Toaster position="top-right" richColors />
-      </BrowserRouter>
+      <ConfirmacionProvider>
+        <BrowserRouter basename={rutaBase || undefined}>
+          <ContenidoAplicacion />
+          <Toaster position="top-right" richColors />
+        </BrowserRouter>
+      </ConfirmacionProvider>
     </AuthProvider>
   );
 }

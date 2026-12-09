@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useConfirmacion } from '@/contexts/ConfirmacionContext';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 
 export const CentrosSaludPage = () => {
+  const confirmar = useConfirmacion();
   const [centros, setCentros] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingCentro, setEditingCentro] = useState(null);
@@ -67,14 +69,19 @@ export const CentrosSaludPage = () => {
   };
 
   const handleDelete = async (centro) => {
-    if (window.confirm('¿Eliminar centro de salud?')) {
-      try {
-        await apiClient.delete(`/centros-salud/${centro.id}`);
-        toast.success('Centro eliminado');
-        fetchCentros();
-      } catch (error) {
-        toast.error('Error al eliminar.');
-      }
+    const confirmado = await confirmar({
+      titulo: 'Eliminar centro de salud',
+      descripcion: 'Se eliminará el centro de salud. Esta acción no se puede deshacer.',
+      textoConfirmar: 'Eliminar',
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/centros-salud/${centro.id}`);
+      toast.success('Centro eliminado');
+      fetchCentros();
+    } catch (error) {
+      toast.error('Error al eliminar.');
     }
   };
 

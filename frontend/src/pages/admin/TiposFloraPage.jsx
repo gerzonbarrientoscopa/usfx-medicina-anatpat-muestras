@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useConfirmacion } from '@/contexts/ConfirmacionContext';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 
 export const TiposFloraPage = () => {
+  const confirmar = useConfirmacion();
   const [tipos, setTipos] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingTipo, setEditingTipo] = useState(null);
@@ -56,14 +58,19 @@ export const TiposFloraPage = () => {
   };
 
   const handleDelete = async (tipo) => {
-    if (window.confirm('¿Eliminar tipo de flora?')) {
-      try {
-        await apiClient.delete(`/tipos-flora/${tipo.id}`);
-        toast.success('Tipo Flora eliminado.');
-        fetchTipos();
-      } catch (error) {
-        toast.error('Error al eliminar.');
-      }
+    const confirmado = await confirmar({
+      titulo: 'Eliminar tipo de flora',
+      descripcion: 'Se eliminará el tipo de flora. Esta acción no se puede deshacer.',
+      textoConfirmar: 'Eliminar',
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/tipos-flora/${tipo.id}`);
+      toast.success('Tipo de flora eliminado.');
+      fetchTipos();
+    } catch (error) {
+      toast.error('Error al eliminar.');
     }
   };
 

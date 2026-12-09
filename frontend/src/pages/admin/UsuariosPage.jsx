@@ -6,10 +6,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { useConfirmacion } from '@/contexts/ConfirmacionContext';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 
 export const UsuariosPage = () => {
+  const confirmar = useConfirmacion();
   const [usuarios, setUsuarios] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingUsuario, setEditingUsuario] = useState(null);
@@ -53,14 +55,19 @@ export const UsuariosPage = () => {
   };
 
   const handleDelete = async (usuario) => {
-    if (window.confirm('¿Está seguro de eliminar este usuario?')) {
-      try {
-        await apiClient.delete(`/usuarios/${usuario.id}`);
-        toast.success('Usuario eliminado.');
-        fetchUsuarios();
-      } catch (error) {
-        toast.error('Error al eliminar usuario.');
-      }
+    const confirmado = await confirmar({
+      titulo: 'Eliminar usuario',
+      descripcion: `Se eliminará la cuenta de ${usuario.nombre || usuario.email}. Esta acción no se puede deshacer.`,
+      textoConfirmar: 'Eliminar usuario',
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/usuarios/${usuario.id}`);
+      toast.success('Usuario eliminado.');
+      fetchUsuarios();
+    } catch (error) {
+      toast.error('Error al eliminar usuario.');
     }
   };
 

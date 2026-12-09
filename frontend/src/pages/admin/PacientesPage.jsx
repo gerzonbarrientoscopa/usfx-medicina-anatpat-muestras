@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useConfirmacion } from '@/contexts/ConfirmacionContext';
 import { toast } from 'sonner';
 import { Plus, Search } from 'lucide-react';
 
 export const PacientesPage = () => {
+  const confirmar = useConfirmacion();
   const [pacientes, setPacientes] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingPaciente, setEditingPaciente] = useState(null);
@@ -71,14 +73,19 @@ export const PacientesPage = () => {
   };
 
   const handleDelete = async (paciente) => {
-    if (window.confirm('¿Eliminar paciente?')) {
-      try {
-        await apiClient.delete(`/pacientes/${paciente.ci}`);
-        toast.success('Paciente eliminado');
-        fetchPacientes();
-      } catch (error) {
-        toast.error('Error al eliminar');
-      }
+    const confirmado = await confirmar({
+      titulo: 'Eliminar paciente',
+      descripcion: 'Se eliminará el registro del paciente. Esta acción no se puede deshacer.',
+      textoConfirmar: 'Eliminar paciente',
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/pacientes/${paciente.ci}`);
+      toast.success('Paciente eliminado');
+      fetchPacientes();
+    } catch (error) {
+      toast.error('Error al eliminar');
     }
   };
 

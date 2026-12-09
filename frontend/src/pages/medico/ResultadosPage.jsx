@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api";
+import { useConfirmacion } from "@/contexts/ConfirmacionContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +38,7 @@ const INITIAL_CITOLOGIA = {
 };
 
 export const ResultadosPage = () => {
+  const confirmar = useConfirmacion();
   const [tipoEstudio, setTipoEstudio] = useState("Biopsia");
   const [numero, setNumero] = useState("");
   const [anio, setAnio] = useState(new Date().getFullYear().toString());
@@ -237,12 +239,13 @@ export const ResultadosPage = () => {
 
   const handleFinalizar = async () => {
     if (!estudio || !estudio.resultado) return;
-    if (
-      !window.confirm(
-        "Una vez finalizado no se podra editar. ¿Desea continuar?",
-      )
-    )
-      return;
+    const confirmado = await confirmar({
+      titulo: "Finalizar resultado",
+      descripcion:
+        "Al finalizar, el resultado dejará de ser editable. ¿Desea continuar?",
+      textoConfirmar: "Finalizar",
+    });
+    if (!confirmado) return;
     try {
       const tipo = tipoEstudio === "Biopsia" ? "biopsia" : "citologia";
       await apiClient.put(

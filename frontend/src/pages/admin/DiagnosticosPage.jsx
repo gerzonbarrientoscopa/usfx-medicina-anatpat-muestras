@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useConfirmacion } from '@/contexts/ConfirmacionContext';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 
 export const DiagnosticosPage = () => {
+  const confirmar = useConfirmacion();
   const [diagnosticos, setDiagnosticos] = useState([]);
   const [open, setOpen] = useState(false);
   const [editingDiag, setEditingDiag] = useState(null);
@@ -56,14 +58,19 @@ export const DiagnosticosPage = () => {
   };
 
   const handleDelete = async (diag) => {
-    if (window.confirm('¿Eliminar diagnóstico?')) {
-      try {
-        await apiClient.delete(`/diagnosticos/${diag.id}`);
-        toast.success('Diagnóstico eliminado');
-        fetchDiagnosticos();
-      } catch (error) {
-        toast.error('Error al eliminar');
-      }
+    const confirmado = await confirmar({
+      titulo: 'Eliminar diagnóstico',
+      descripcion: 'Se eliminará el diagnóstico del catálogo. Esta acción no se puede deshacer.',
+      textoConfirmar: 'Eliminar',
+      destructiva: true,
+    });
+    if (!confirmado) return;
+    try {
+      await apiClient.delete(`/diagnosticos/${diag.id}`);
+      toast.success('Diagnóstico eliminado');
+      fetchDiagnosticos();
+    } catch (error) {
+      toast.error('Error al eliminar');
     }
   };
 
