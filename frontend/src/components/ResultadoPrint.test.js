@@ -4,11 +4,12 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-test("define impresión letter vertical con margen de 0.25in y altura mínima de media hoja", () => {
+test("define impresión carta vertical usando toda la hoja", () => {
   const htmlResultado = generarHTMLResultado({});
 
-  expect(htmlResultado).toMatch(/@page\s*\{\s*size:\s*letter;\s*margin:\s*0\.25in;/);
-  expect(htmlResultado).toMatch(/\.report\s*\{[^}]*min-height:\s*5\.25in;/);
+  expect(htmlResultado).toMatch(/@page\s*\{\s*size:\s*letter portrait;\s*margin:\s*0;/);
+  expect(htmlResultado).toMatch(/\.report\s*\{[^}]*min-height:\s*11in;/);
+  expect(htmlResultado).toMatch(/\.signature-footer\s*\{[^}]*2cm/);
 });
 
 test.each([
@@ -23,7 +24,7 @@ test.each([
   expect(htmlResultado).toContain("Instituto de Anatomía Patológica");
 });
 
-test("incluye campos clínicos de biopsia, identidad, material y fechas", () => {
+test("imprime biopsia con fechas cortas, etiquetas resaltadas y datos completos", () => {
   const htmlResultado = generarHTMLResultado({
     tipoEstudio: "Biopsia",
     codigo: "B-31",
@@ -40,10 +41,12 @@ test("incluye campos clínicos de biopsia, identidad, material y fechas", () => 
     fechaInforme: "14 de marzo de 2025",
   });
 
-  ["ROJAS LIMA ANA", "Femenino", "42 años", "DRA. ELENA PAZ", "12 de marzo de 2025",
-    "HOSPITAL SANTA BÁRBARA", "PIEL DE ANTEBRAZO", "Lesión pigmentada",
+  ["ROJAS LIMA ANA", "Femenino", "42 años", "DRA. ELENA PAZ", "12/03/2025",
+    "HOSPITAL SANTA BÁRBARA", "14/03/2025", "PIEL DE ANTEBRAZO", "Lesión pigmentada",
     "Fragmento de tejido", "Arquitectura conservada", "Nevus melanocítico benigno"]
     .forEach((valor) => expect(htmlResultado).toContain(valor));
+  expect(htmlResultado).toMatch(/\.field-label\s*\{[^}]*font:\s*600 11px/);
+  expect(htmlResultado).not.toMatch(/\.patient-name\s+\.field-value\s*\{[^}]*font-weight:\s*700/);
 });
 
 test("imprime Bethesda y flora seleccionada en citología", () => {
@@ -58,7 +61,7 @@ test("imprime Bethesda y flora seleccionada en citología", () => {
     fechaRecepcion: "2 de abril de 2025",
     fechaInforme: "4 de abril de 2025",
     resultadoMuestra: "Satisfactorio",
-    causaInsatisfactorio: "No aplica",
+    causaInsatisfactorio: "",
     datosClinicosValue: "Control anual",
     bethesdaOpciones: [{ id: 1, tipo: "Negativo para lesión intraepitelial" }, { id: 2, tipo: "ASC-US" }],
     bethesdaSeleccionados: [2],
@@ -67,12 +70,38 @@ test("imprime Bethesda y flora seleccionada en citología", () => {
     sugerencias: "Control según protocolo.",
   });
 
-  ["MARÍA SOLÍS", "Femenino", "36", "2 de abril de 2025", "4 de abril de 2025",
+  ["MARÍA SOLÍS", "Femenino", "36", "02/04/2025", "04/04/2025",
     "Satisfactoria", "Control anual", "Negativo para lesión intraepitelial", "ASC-US",
-    "FLORA BACILAR", "Cambios celulares benignos", "Control según protocolo."]
+    "Flora microbiana", "FLORA BACILAR", "Causa de muestra insatisfactoria",
+    "Cambios celulares benignos", "Control según protocolo."]
     .forEach((valor) => expect(htmlResultado).toContain(valor));
   expect(htmlResultado).toMatch(/ASC-US<\/span>|ASC-US/);
   expect(htmlResultado).toContain('class="bethesda-option is-selected"');
+  expect(htmlResultado).toMatch(/class="field-row wide">\s*<div class="field-label">Muestra<\/div>/);
+  expect(htmlResultado).toMatch(/class="narrative[^"]*">\s*<h2>Flora microbiana<\/h2>/);
+  const ordenCampos = [
+    "Paciente",
+    "Sexo",
+    "Edad",
+    "Médico solicitante",
+    "Fecha de recepción",
+    "Procedencia",
+    "Fecha de informe",
+    "Muestra",
+  ].map((etiqueta) => htmlResultado.indexOf(`<div class="field-label">${etiqueta}</div>`));
+  expect(ordenCampos).toEqual([...ordenCampos].sort((a, b) => a - b));
+  expect(htmlResultado).toContain("min-height: .68in");
+  expect(htmlResultado.indexOf('class="generated-meta"')).toBeLessThan(
+    htmlResultado.indexOf('class="signature"'),
+  );
+});
+
+test("muestra el pie de impresión de Patología con fecha y hora", () => {
+  const htmlResultado = generarHTMLResultado({ tipoEstudio: "Biopsia" });
+
+  expect(htmlResultado).toContain("Generado: ");
+  expect(htmlResultado).toContain("Sistema de Anatomía Patológica USFX");
+  expect(htmlResultado).toMatch(/Generado: \d{2}\/\d{2}\/\d{4}/);
 });
 
 test("escapa contenido dinámico y preserva saltos de línea en campos narrativos", () => {

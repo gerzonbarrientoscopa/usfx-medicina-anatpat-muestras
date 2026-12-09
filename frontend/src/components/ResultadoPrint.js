@@ -12,6 +12,50 @@ const escaparHTML = (valor) =>
 
 const valorOTraza = (valor) => (valor === null || valor === undefined || valor === "" ? "—" : valor);
 const aMayusculas = (valor) => String(valor ?? "").toLocaleUpperCase("es");
+const MESES = [
+  "enero",
+  "febrero",
+  "marzo",
+  "abril",
+  "mayo",
+  "junio",
+  "julio",
+  "agosto",
+  "septiembre",
+  "octubre",
+  "noviembre",
+  "diciembre",
+];
+
+function formatearFecha(valor) {
+  if (!valor) return "";
+
+  const formatearPartes = (dia, mes, anio) =>
+    `${String(dia).padStart(2, "0")}/${String(mes).padStart(2, "0")}/${anio}`;
+
+  if (valor instanceof Date && !Number.isNaN(valor.getTime())) {
+    return formatearPartes(
+      valor.getDate(),
+      valor.getMonth() + 1,
+      valor.getFullYear(),
+    );
+  }
+
+  const texto = String(valor).trim();
+  const iso = texto.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) return formatearPartes(iso[3], iso[2], iso[1]);
+
+  const numerica = texto.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (numerica) return formatearPartes(numerica[1], numerica[2], numerica[3]);
+
+  const larga = texto.match(/^(\d{1,2})\s+de\s+([a-záéíóúñ]+)\s+de\s+(\d{4})$/i);
+  if (larga) {
+    const mes = MESES.indexOf(larga[2].toLocaleLowerCase("es")) + 1;
+    if (mes) return formatearPartes(larga[1], mes, larga[3]);
+  }
+
+  return texto;
+}
 
 const filaCampo = (etiqueta, valor, claseCSS = "") => `
   <div class="field-row ${claseCSS}">
@@ -85,6 +129,8 @@ export function generarHTMLResultado(resultado = {}) {
   const material = resultado.material ?? resultado.muestra?.nombre ?? "";
   const fechaRecepcion = resultado.fechaRecepcion ?? resultado.fecha_recepcion ?? resultado.fecha ?? estudio.fecha_recepcion ?? "";
   const fechaInforme = resultado.fechaInforme ?? resultado.fecha_informe ?? resultado.hoy ?? "";
+  const ahora = new Date();
+  const generadoEn = `${formatearFecha(ahora)} ${ahora.toLocaleTimeString("es-BO")}`;
   const titulo = tipo === "citologia" ? "Examen citopatológico" : "Examen anatomopatológico";
 
   const filasIdentidad = tipo === "biopsia"
@@ -93,19 +139,19 @@ export function generarHTMLResultado(resultado = {}) {
         ${filaCampo("Sexo", sexo)}
         ${filaCampo("Edad", edad)}
         ${filaCampo("Médico solicitante", aMayusculas(solicitante), "wide")}
-        ${filaCampo("Fecha de recepción", fechaRecepcion)}
+        ${filaCampo("Fecha de recepción", formatearFecha(fechaRecepcion), "wide")}
         ${filaCampo("Procedencia", aMayusculas(procedencia), "wide")}
+        ${filaCampo("Fecha de informe", formatearFecha(fechaInforme), "wide")}
       </div>`
     : `<div class="identity-grid">
         ${filaCampo("Paciente", aMayusculas(nombre), "patient-name")}
         ${filaCampo("Sexo", sexo)}
         ${filaCampo("Edad", edad)}
         ${filaCampo("Médico solicitante", aMayusculas(solicitante), "wide")}
+        ${filaCampo("Fecha de recepción", formatearFecha(fechaRecepcion), "wide")}
         ${filaCampo("Procedencia", aMayusculas(procedencia), "wide")}
-        ${filaCampo("Recepción", fechaRecepcion)}
-        ${filaCampo("Fecha de informe", fechaInforme)}
-        ${filaCampo("Muestra", resultado.resultadoMuestra === "Satisfactorio" ? "Satisfactoria" : resultado.resultadoMuestra === "Insatisfactorio" ? "Insatisfactoria" : resultado.resultadoMuestra ?? "")}
-        ${filaCampo("Causa de muestra insatisfactoria", resultado.causaInsatisfactorio ?? resultado.causa_insatisfactorio ?? "", "wide")}
+        ${filaCampo("Fecha de informe", formatearFecha(fechaInforme), "wide")}
+        ${filaCampo("Muestra", resultado.resultadoMuestra === "Satisfactorio" ? "Satisfactoria" : resultado.resultadoMuestra === "Insatisfactorio" ? "Insatisfactoria" : resultado.resultadoMuestra ?? "", "wide")}
       </div>`;
 
   const cuerpoInforme = tipo === "biopsia"
@@ -118,12 +164,13 @@ export function generarHTMLResultado(resultado = {}) {
          ${filaNarrativa("Diagnóstico", resultado.diagnostico, true)}
        </div>`
     : `<div class="section-heading">Evaluación citológica</div>
+        ${filaNarrativa("Causa de muestra insatisfactoria", resultado.causaInsatisfactorio ?? resultado.causa_insatisfactorio ?? "")}
        ${filaNarrativa("Datos clínicos", resultado.datosClinicosValue ?? resultado.diagnostico_clinico)}
        <section class="bethesda-section">
          <h2>Clasificación Bethesda</h2>
          ${marcadoBethesda(resultado)}
        </section>
-       ${filaCampo("Flora microbiana", aMayusculas(etiquetaFlora(resultado)), "wide")}
+        ${filaNarrativa("Flora microbiana", aMayusculas(etiquetaFlora(resultado)))}
        ${filaNarrativa("Resultado", resultado.diagnostico, true)}
        ${filaNarrativa("Sugerencia", resultado.sugerencias ?? resultado.sugerencia)}`;
 
@@ -136,11 +183,11 @@ export function generarHTMLResultado(resultado = {}) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escaparHTML(titulo)} — ${escaparHTML(codigo)}</title>
 <style>
-  @page { size: letter; margin: 0.25in; }
+  @page { size: letter portrait; margin: 0; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body { color: #252a2d; font-family: Georgia, "Times New Roman", serif; font-size: 11pt; line-height: 1.42; }
-  .report { width: 100%; max-width: 7.9in; min-height: 5.25in; margin: 0 auto; padding: 0.22in 0.25in; border: 1px solid #7a2035; }
+  .report { width: 8.5in; max-width: 8.5in; min-height: 11in; margin: 0 auto; padding: 0.35in 0.4in; border: 0; }
   .header { display: flex; justify-content: space-between; align-items: center; gap: 18px; border-bottom: 2px solid #7a2035; padding: 0 0 12px; margin-bottom: 13px; }
   .institution { min-width: 0; }
   .institution h1 { margin: 0 0 4px; color: #1d3557; font-size: 15pt; line-height: 1.2; font-weight: 700; }
@@ -151,14 +198,14 @@ export function generarHTMLResultado(resultado = {}) {
   .code-value { color: #7a2035; font-size: 20pt; line-height: 1.1; font-weight: 700; overflow-wrap: anywhere; }
   .title-bar { margin: 0 0 12px; padding: 6px 10px; background: #f1eeea; color: #252a2d; text-align: center; font-size: 13pt; line-height: 1.2; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
   .identity-grid { display: grid; grid-template-columns: 1.55fr .72fr .55fr; column-gap: 15px; }
-  .field-row { min-width: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 0; border-bottom: 1px dotted #c8c3be; }
+  .field-row { min-width: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 2px 0; border-bottom: 1px dotted #c8c3be; font: 11px/1.35 Arial, sans-serif; }
   .field-row.wide { grid-column: 1 / -1; }
-  .field-label { flex: 0 0 auto; color: #5b6266; font: 700 8pt/1.35 Arial, sans-serif; letter-spacing: .04em; text-transform: uppercase; }
-  .field-value { min-width: 0; text-align: right; overflow-wrap: anywhere; }
-  .patient-name .field-value { font-weight: 700; }
+  .field-label { flex: 0 0 auto; color: #636369; font: 600 11px/1.35 Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+  .field-value { min-width: 0; text-align: right; font-weight: 500; overflow-wrap: anywhere; }
   .section-heading { margin: 13px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #7a2035; color: #7a2035; font-size: 9pt; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
-  .clinical-fields { margin-top: 10px; border: 1px solid #c8c3be; }
-  .narrative { padding: 9px 10px; border-bottom: 1px solid #d8d4cf; break-inside: auto; }
+  .clinical-fields { display: flex; flex-direction: column; min-height: 4.35in; margin-top: 10px; border: 1px solid #c8c3be; }
+  .clinical-fields .narrative { flex: 1 0 0; }
+  .narrative { min-height: .68in; padding: 10px 10px 13px; border-bottom: 1px solid #d8d4cf; break-inside: auto; }
   .narrative:last-child { border-bottom: 0; }
   .narrative h2, .bethesda-section h2 { margin: 0 0 5px; color: #41494d; font: 700 8.5pt/1.3 Arial, sans-serif; letter-spacing: .045em; text-transform: uppercase; }
   .narrative-value { white-space: pre-wrap; overflow-wrap: anywhere; text-align: justify; }
@@ -171,31 +218,31 @@ export function generarHTMLResultado(resultado = {}) {
   .bethesda-option.is-selected { border-color: #7a2035; background: #f7f1f2; font-weight: 700; }
   .checkbox { flex: 0 0 13px; width: 13px; height: 13px; border: 1px solid #555; text-align: center; font: 700 9px/12px Arial, sans-serif; }
   .muted-value { color: #62686b; font-style: italic; }
-  .signature-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-top: 34px; break-inside: avoid; }
+  .signature-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-top: calc(34px + 2cm); break-inside: avoid; }
   .signature { min-width: 190px; text-align: center; color: #41494d; font-size: 9pt; }
   .signature-line { margin-bottom: 5px; border-top: 1px solid #252a2d; }
   .signature small { font-size: 8pt; }
-  .place-date { text-align: right; }
+  .generated-meta { color: #636369; text-align: left; font: 8px/1.4 Arial, sans-serif; }
   @media screen {
     body { padding: 20px; background: #f0efed; }
     .report { background: #fff; box-shadow: 0 3px 16px rgba(40, 35, 32, .12); }
   }
   @media print {
-    html, body { width: auto; min-height: 0; }
-    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .report { width: 100%; max-width: none; min-height: 5.25in; height: auto; margin: 0; box-shadow: none; }
+    html, body { width: 8.5in; min-height: 11in; }
+    body { margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .report { width: 8.5in; max-width: none; min-height: 11in; height: auto; margin: 0; box-shadow: none; }
     .field-row, .bethesda-option { break-inside: avoid; }
     .clinical-fields, .bethesda-section { overflow: visible; }
   }
-  @media (max-width: 600px) {
-    .report { padding: 18px; }
+  @media screen and (max-width: 600px) {
+    .report { width: 100%; max-width: none; min-height: 0; padding: 18px; }
     .header { align-items: flex-start; }
     .institution h1 { font-size: 12pt; }
     .code-value { font-size: 16pt; }
     .identity-grid { grid-template-columns: 1fr 1fr; }
     .field-row.wide { grid-column: 1 / -1; }
     .signature-footer { flex-direction: column-reverse; align-items: stretch; }
-    .place-date { text-align: left; }
+    .generated-meta { order: 2; }
   }
 </style>
 </head>
@@ -216,12 +263,15 @@ export function generarHTMLResultado(resultado = {}) {
     ${filasIdentidad}
     ${cuerpoInforme}
     <footer class="signature-footer">
+      <div class="generated-meta">
+        Generado: ${escaparHTML(generadoEn)}<br>
+        Sistema de Anatomía Patológica USFX
+      </div>
       <div class="signature">
         <div class="signature-line"></div>
         <strong>${escaparHTML(firma)}</strong><br>
         <small>${escaparHTML(INSTITUTO)}<br>U.M.R.P.S.F.X.CH.</small>
       </div>
-      <div class="place-date">Sucre${fechaInforme ? `, ${escaparHTML(fechaInforme)}` : ""}</div>
     </footer>
   </main>
 </body>
