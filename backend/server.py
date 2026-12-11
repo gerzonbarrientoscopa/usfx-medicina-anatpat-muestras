@@ -60,6 +60,7 @@ class UserPublic(BaseModel):
     id: str
     email: EmailStr
     nombre: str
+    cargo: str = ""
     rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     created_at: Optional[str] = None
     cu: Optional[str] = None
@@ -68,6 +69,7 @@ class UserPublic(BaseModel):
 class UserCreate(BaseModel):
     email: EmailStr
     nombre: str
+    cargo: str = Field(default="", max_length=200)
     password: str = Field(min_length=4)
     rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     cu: Optional[str] = Field(default=None, max_length=128)
@@ -76,6 +78,7 @@ class UserCreate(BaseModel):
 class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
     nombre: Optional[str] = None
+    cargo: Optional[str] = Field(default=None, max_length=200)
     rol: Optional[
         Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     ] = None
@@ -263,6 +266,9 @@ class ResultadoBiopsia(ResultadoBiopsiaBase):
     hora_llenado: str
     usuario_id: str
     finalizado: bool = False
+    finalizado_por_nombre: Optional[str] = None
+    finalizado_por_cargo: Optional[str] = None
+    fecha_finalizacion: Optional[str] = None
 
 
 class ResultadoCitologiaBase(BaseModel):
@@ -285,6 +291,9 @@ class ResultadoCitologia(ResultadoCitologiaBase):
     hora_llenado: str
     usuario_id: str
     finalizado: bool = False
+    finalizado_por_nombre: Optional[str] = None
+    finalizado_por_cargo: Optional[str] = None
+    fecha_finalizacion: Optional[str] = None
 
 
 # ----------------------------- UTILIDADES -----------------------------
@@ -334,6 +343,7 @@ def usuario_publico(usuario: dict) -> UserPublic:
         id=str(usuario["id"]),
         email=usuario["email"],
         nombre=usuario["nombre"],
+        cargo=usuario.get("cargo") or "",
         rol=usuario["rol"],
         created_at=usuario.get("created_at"),
         cu=usuario.get("cu"),
@@ -563,6 +573,7 @@ async def crear_usuario(
         "id": str(uuid.uuid4()),
         "email": email,
         "nombre": usuario.nombre,
+        "cargo": usuario.cargo.strip(),
         "rol": usuario.rol,
         "password_hash": hash_password(usuario.password),
         "created_at": iso(datetime.now(timezone.utc)),
@@ -587,6 +598,8 @@ async def actualizar_usuario(
         cambios["email"] = email
     if usuario.nombre is not None:
         cambios["nombre"] = usuario.nombre
+    if usuario.cargo is not None:
+        cambios["cargo"] = usuario.cargo.strip()
     if usuario.rol is not None:
         cambios["rol"] = usuario.rol
     if usuario.cu is not None:
@@ -1307,13 +1320,27 @@ async def actualizar_resultado_biopsia(
 @api.put("/resultados/biopsia/{estudio_codigo}/finalizar")
 async def finalizar_resultado_biopsia(
     estudio_codigo: str,
-    _: dict = Depends(requerir_roles("Medico", "Administrador")),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
+    ahora = datetime.now(timezone.utc)
     res = await db.resultados_biopsia.update_one(
-        {"estudio_codigo": estudio_codigo}, {"$set": {"finalizado": True}}
+        {"estudio_codigo": estudio_codigo, "finalizado": {"$ne": True}},
+        {
+            "$set": {
+                "finalizado": True,
+                "finalizado_por_nombre": actual["nombre"],
+                "finalizado_por_cargo": actual.get("cargo") or "",
+                "fecha_finalizacion": ahora.strftime("%Y-%m-%d"),
+            }
+        },
     )
     if res.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
+        actualizado = await db.resultados_biopsia.find_one(
+            {"estudio_codigo": estudio_codigo}, {"_id": 0}
+        )
+        if not actualizado:
+            raise HTTPException(status_code=404, detail="Resultado no encontrado.")
+        return ResultadoBiopsia(**actualizado)
     actualizado = await db.resultados_biopsia.find_one(
         {"estudio_codigo": estudio_codigo}, {"_id": 0}
     )
@@ -1391,13 +1418,27 @@ async def actualizar_resultado_citologia(
 @api.put("/resultados/citologia/{estudio_codigo}/finalizar")
 async def finalizar_resultado_citologia(
     estudio_codigo: str,
-    _: dict = Depends(requerir_roles("Medico", "Administrador")),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
+    ahora = datetime.now(timezone.utc)
     res = await db.resultados_citologia.update_one(
-        {"estudio_codigo": estudio_codigo}, {"$set": {"finalizado": True}}
+        {"estudio_codigo": estudio_codigo, "finalizado": {"$ne": True}},
+        {
+            "$set": {
+                "finalizado": True,
+                "finalizado_por_nombre": actual["nombre"],
+                "finalizado_por_cargo": actual.get("cargo") or "",
+                "fecha_finalizacion": ahora.strftime("%Y-%m-%d"),
+            }
+        },
     )
     if res.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
+        actualizado = await db.resultados_citologia.find_one(
+            {"estudio_codigo": estudio_codigo}, {"_id": 0}
+        )
+        if not actualizado:
+            raise HTTPException(status_code=404, detail="Resultado no encontrado.")
+        return ResultadoCitologia(**actualizado)
     actualizado = await db.resultados_citologia.find_one(
         {"estudio_codigo": estudio_codigo}, {"_id": 0}
     )

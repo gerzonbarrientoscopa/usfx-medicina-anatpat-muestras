@@ -252,7 +252,7 @@ export const ResultadosPage = () => {
         `/resultados/${tipo}/${estudio.estudio.codigo}/finalizar`,
       );
       toast.success("Resultado finalizado.");
-      handleBuscar();
+      await handleBuscar();
     } catch (error) {      
       const serverDetail = error.response?.data?.detail;
       if (Array.isArray(serverDetail)) {
@@ -311,7 +311,10 @@ export const ResultadosPage = () => {
     if (!estudio) return;
     const { paciente, muestra, centro_salud } = estudio;
     const est = estudio.estudio;
-    const hoy = formatFechaLarga(new Date().toISOString().split("T")[0]);
+    const resultadoGuardado = estudio.resultado || {};
+    const fechaInforme =
+      resultadoGuardado.fecha_finalizacion ||
+      (resultadoGuardado.finalizado ? resultadoGuardado.fecha_llenado : "");
 
     const datosResultado = {
       tipoEstudio,
@@ -320,7 +323,9 @@ export const ResultadosPage = () => {
       edad: `${calcularEdad(paciente.fecha_nacimiento)} años`,
       solicitante: est.medico_solicitante,
       fechaRecepcion: formatFechaLarga(est.fecha_recepcion),
-      fechaInforme: hoy,
+      fechaInforme,
+      finalizado_por_nombre: resultadoGuardado.finalizado_por_nombre || "",
+      finalizado_por_cargo: resultadoGuardado.finalizado_por_cargo || "",
       procedencia: centro_salud?.nombre || "",
       material: muestra?.nombre || "",
       ...(tipoEstudio === "Biopsia"
@@ -574,7 +579,7 @@ export const ResultadosPage = () => {
               )}
             </div>
             <div className="space-y-2">
-              <Label>Sugerencias</Label>
+              <Label>Notas</Label>
               <Textarea
                 value={formBiopsia.sugerencias}
                 onChange={(e) =>

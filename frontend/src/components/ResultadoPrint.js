@@ -129,6 +129,8 @@ export function generarHTMLResultado(resultado = {}) {
   const material = resultado.material ?? resultado.muestra?.nombre ?? "";
   const fechaRecepcion = resultado.fechaRecepcion ?? resultado.fecha_recepcion ?? resultado.fecha ?? estudio.fecha_recepcion ?? "";
   const fechaInforme = resultado.fechaInforme ?? resultado.fecha_informe ?? resultado.hoy ?? "";
+  const nombreFinalizador = resultado.finalizado_por_nombre ?? "";
+  const cargoFinalizador = aMayusculas(resultado.finalizado_por_cargo ?? "—");
   const ahora = new Date();
   const generadoEn = `${formatearFecha(ahora)} ${ahora.toLocaleTimeString("es-BO")}`;
   const titulo = tipo === "citologia" ? "Examen citopatológico" : "Examen anatomopatológico";
@@ -162,6 +164,7 @@ export function generarHTMLResultado(resultado = {}) {
          ${filaNarrativa("Examen macroscópico", resultado.examen_macroscopico)}
          ${filaNarrativa("Examen microscópico", resultado.examen_microscopico)}
          ${filaNarrativa("Diagnóstico", resultado.diagnostico, true)}
+        ${resultado.sugerencias?.trim() ? filaNarrativa("Notas", resultado.sugerencias) : ""}
        </div>`
     : `<div class="section-heading">Evaluación citológica</div>
         ${filaNarrativa("Causa de muestra insatisfactoria", resultado.causaInsatisfactorio ?? resultado.causa_insatisfactorio ?? "")}
@@ -173,8 +176,6 @@ export function generarHTMLResultado(resultado = {}) {
         ${filaNarrativa("Flora microbiana", aMayusculas(etiquetaFlora(resultado)))}
        ${filaNarrativa("Resultado", resultado.diagnostico, true)}
        ${filaNarrativa("Sugerencia", resultado.sugerencias ?? resultado.sugerencia)}`;
-
-  const firma = tipo === "citologia" ? "Citotecnólogo(a)" : "Médico patólogo";
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -198,10 +199,11 @@ export function generarHTMLResultado(resultado = {}) {
   .code-value { color: #7a2035; font-size: 20pt; line-height: 1.1; font-weight: 700; overflow-wrap: anywhere; }
   .title-bar { margin: 0 0 12px; padding: 6px 10px; background: #f1eeea; color: #252a2d; text-align: center; font-size: 13pt; line-height: 1.2; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
   .identity-grid { display: grid; grid-template-columns: 1.55fr .72fr .55fr; column-gap: 15px; }
-  .field-row { min-width: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 2px 0; border-bottom: 1px dotted #c8c3be; font: 11px/1.35 Arial, sans-serif; }
+  .field-row { min-width: 0; display: flex; justify-content: flex-start; align-items: baseline; gap: .35em; padding: 2px 0; border-bottom: 1px dotted #c8c3be; font: 11px/1.35 Arial, sans-serif; }
   .field-row.wide { grid-column: 1 / -1; }
   .field-label { flex: 0 0 auto; color: #636369; font: 600 11px/1.35 Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
-  .field-value { min-width: 0; text-align: right; font-weight: 500; overflow-wrap: anywhere; }
+  .field-label::after { content: ":"; }
+  .field-value { min-width: 0; text-align: left; font-weight: 500; overflow-wrap: anywhere; }
   .section-heading { margin: 13px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #7a2035; color: #7a2035; font-size: 9pt; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
   .clinical-fields { display: flex; flex-direction: column; min-height: 4.35in; margin-top: 10px; border: 1px solid #c8c3be; }
   .clinical-fields .narrative { flex: 1 0 0; }
@@ -221,6 +223,7 @@ export function generarHTMLResultado(resultado = {}) {
   .signature-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-top: 2cm; break-inside: avoid; }
   .signature { min-width: 190px; text-align: center; color: #41494d; font-size: 9pt; }
   .signature-line { margin-bottom: 5px; border-top: 1px solid #252a2d; }
+  .signature-cargo { display: block; font-weight: 700; }
   .signature small { font-size: 8pt; }
   .generated-meta { color: #636369; text-align: left; font: 8px/1.4 Arial, sans-serif; }
   @media screen {
@@ -269,7 +272,8 @@ export function generarHTMLResultado(resultado = {}) {
       </div>
       <div class="signature">
         <div class="signature-line"></div>
-        <strong>${escaparHTML(firma)}</strong><br>
+        <strong>${escaparHTML(valorOTraza(nombreFinalizador))}</strong><br>
+        <span class="signature-cargo">${escaparHTML(cargoFinalizador)}</span>
         <small>${escaparHTML(INSTITUTO)}<br>U.M.R.P.S.F.X.CH.</small>
       </div>
     </footer>

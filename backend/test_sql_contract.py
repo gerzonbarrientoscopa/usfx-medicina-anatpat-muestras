@@ -1,11 +1,12 @@
 import ast
+import asyncio
 import os
 import unittest
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
@@ -207,6 +208,102 @@ class PruebasContratoSQL(unittest.TestCase):
                 self.assertRegex(esquema, rf"\b{columna} int NOT NULL")
         self.assertNotIn("id nvarchar(36)", esquema)
         self.assertIn("Use una base nueva", esquema)
+
+    def test_modelos_y_esquema_exponen_cargo_notas_y_firma_final(self):
+        esquema_sql = (RAIZ_PROYECTO / "backend" / "TablasPatologia.sql").read_text(
+            encoding="utf-8"
+        )
+        for campo in (
+            "cargo nvarchar(200)",
+            "sugerencias nvarchar(max)",
+            "finalizado_por_nombre nvarchar(200)",
+            "finalizado_por_cargo nvarchar(200)",
+            "fecha_finalizacion date",
+        ):
+            with self.subTest(campo=campo):
+                self.assertIn(campo, esquema_sql)
+
+        for backend in (serverSQL, serverSQL2012):
+            self.assertIn("cargo", backend.UserCreate.model_fields)
+            self.assertIn("cargo", backend.UserUpdate.model_fields)
+            self.assertIn("cargo", backend.UserPublic.model_fields)
+            self.assertIn("sugerencias", backend.ResultadoBiopsiaCreate.model_fields)
+            for modelo in (backend.ResultadoBiopsia, backend.ResultadoCitologia):
+                self.assertTrue(
+                    {
+                        "finalizado_por_nombre",
+                        "finalizado_por_cargo",
+                        "fecha_finalizacion",
+                    }.issubset(modelo.model_fields)
+                )
+
+    def test_finalizar_resultados_guarda_firmante_cargo_y_fecha_sin_sobrescribir(self):
+        for backend in (serverSQL, serverSQL2012):
+            for tipo, funcion, fila in (
+                (
+                    "biopsia",
+                    backend.finalizar_resultado_biopsia,
+                    {
+                        "estudio_codigo": "B-1",
+                        "material": "",
+                        "diagnostico_clinico": "",
+                        "examen_macroscopico": "",
+                        "examen_microscopico": "",
+                        "diagnostico": "",
+                        "sugerencias": "",
+                        "fecha_llenado": "2026-12-10",
+                        "hora_llenado": "12:00:00",
+                        "usuario_id": "1",
+                        "finalizado": True,
+                    },
+                ),
+                (
+                    "citologia",
+                    backend.finalizar_resultado_citologia,
+                    {
+                        "estudio_codigo": "C-1",
+                        "resultado_muestra": "Satisfactorio",
+                        "causa_insatisfactorio": "",
+                        "diagnostico_clinico": "",
+                        "bethesda": [],
+                        "flora_microbiana_id": "1",
+                        "diagnostico": "",
+                        "sugerencias": "",
+                        "fecha_llenado": "2026-12-10",
+                        "hora_llenado": "12:00:00",
+                        "usuario_id": "1",
+                        "finalizado": True,
+                    },
+                ),
+            ):
+                fila.update(
+                    {
+                        "finalizado_por_nombre": "Dra. Prueba",
+                        "finalizado_por_cargo": "Médica Patóloga",
+                        "fecha_finalizacion": "2026-12-11",
+                    }
+                )
+
+                async def finalizar():
+                    consulta = AsyncMock(side_effect=[1, fila])
+                    with patch.object(backend, "sql", consulta):
+                        resultado = await funcion(
+                            fila["estudio_codigo"],
+                            {"nombre": "Dra. Prueba", "cargo": "Médica Patóloga"},
+                        )
+                    return resultado, consulta
+
+                resultado, consulta = asyncio.run(finalizar())
+                consulta_finalizacion = consulta.await_args_list[0]
+                consulta_sql = consulta_finalizacion.args[0]
+                parametros = consulta_finalizacion.args[1]
+                self.assertIn(f"resultados_{tipo}", consulta_sql)
+                self.assertIn("WHERE estudio_codigo=? AND finalizado=0", consulta_sql)
+                self.assertEqual(parametros[0:2], ("Dra. Prueba", "Médica Patóloga"))
+                self.assertEqual(parametros[3], fila["estudio_codigo"])
+                self.assertEqual(resultado.finalizado_por_nombre, "Dra. Prueba")
+                self.assertEqual(resultado.finalizado_por_cargo, "Médica Patóloga")
+                self.assertEqual(resultado.fecha_finalizacion, "2026-12-11")
 
     def test_limpiar_fila_normaliza_ids_decimales_fechas_y_bethesda(self):
         for backend in (serverSQL, serverSQL2012):

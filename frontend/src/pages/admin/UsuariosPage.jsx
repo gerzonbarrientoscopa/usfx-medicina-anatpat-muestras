@@ -17,6 +17,7 @@ export const UsuariosPage = () => {
   const [editingUsuario, setEditingUsuario] = useState(null);
   const [formData, setFormData] = useState({    
     nombre: '',
+    cargo: '',
     email: '',
     password: '',
     rol: 'Recepcionista',
@@ -80,7 +81,7 @@ export const UsuariosPage = () => {
   const handleClose = () => {
     setOpen(false);
     setEditingUsuario(null);
-    setFormData({ nombre: '', email: '', password: '', rol: 'Recepcionista', cu: '' });
+    setFormData({ nombre: '', cargo: '', email: '', password: '', rol: 'Recepcionista', cu: '' });
   };
 
   const columns = [
@@ -88,6 +89,7 @@ export const UsuariosPage = () => {
     { header: 'Correo', accessor: 'email' },
     { header: 'C.U.', accessor: 'cu' },
     { header: 'Nombre', accessor: 'nombre' },    
+    { header: 'Cargo', accessor: 'cargo' },
     { header: 'Rol', accessor: 'rol' },
   ];
 
@@ -118,6 +120,16 @@ export const UsuariosPage = () => {
                   value={formData.nombre}
                   onChange={(e) => setFormData({ ...formData, nombre: e.target.value })}
                   required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="cargo">Cargo</Label>
+                <Input
+                  id="cargo"
+                  data-testid="usuario-cargo-input"
+                  value={formData.cargo || ''}
+                  onChange={(e) => setFormData({ ...formData, cargo: e.target.value })}
+                  maxLength={200}
                 />
               </div>
               <div className="space-y-2">

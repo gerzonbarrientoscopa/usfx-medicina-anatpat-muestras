@@ -38,15 +38,29 @@ test("imprime biopsia con fechas cortas, etiquetas resaltadas y datos completos"
     examen_macroscopico: "Fragmento de tejido",
     examen_microscopico: "Arquitectura conservada",
     diagnostico: "Nevus melanocítico benigno",
-    fechaInforme: "14 de marzo de 2025",
+    sugerencias: "Evaluar márgenes.",
+    fechaInforme: "10 de diciembre de 2026",
+    finalizado_por_nombre: "Dra. Laura Salinas",
+    finalizado_por_cargo: "Médico Patólogo",
   });
 
   ["ROJAS LIMA ANA", "Femenino", "42 años", "DRA. ELENA PAZ", "12/03/2025",
-    "HOSPITAL SANTA BÁRBARA", "14/03/2025", "PIEL DE ANTEBRAZO", "Lesión pigmentada",
-    "Fragmento de tejido", "Arquitectura conservada", "Nevus melanocítico benigno"]
+    "HOSPITAL SANTA BÁRBARA", "10/12/2026", "PIEL DE ANTEBRAZO", "Lesión pigmentada",
+    "Fragmento de tejido", "Arquitectura conservada", "Nevus melanocítico benigno",
+    "Notas", "Evaluar márgenes.", "Dra. Laura Salinas", "MÉDICO PATÓLOGO"]
     .forEach((valor) => expect(htmlResultado).toContain(valor));
   expect(htmlResultado).toMatch(/\.field-label\s*\{[^}]*font:\s*600 11px/);
+  expect(htmlResultado).toMatch(/\.field-label::after\s*\{\s*content:\s*":";/);
+  expect(htmlResultado).toMatch(/\.field-row\s*\{[^}]*justify-content:\s*flex-start/);
+  expect(htmlResultado).toMatch(/\.field-value\s*\{[^}]*text-align:\s*left/);
+  expect(htmlResultado).toContain("grid-template-columns: 1.55fr .72fr .55fr");
   expect(htmlResultado).not.toMatch(/\.patient-name\s+\.field-value\s*\{[^}]*font-weight:\s*700/);
+  expect(htmlResultado.indexOf("Dra. Laura Salinas")).toBeLessThan(
+    htmlResultado.indexOf("MÉDICO PATÓLOGO"),
+  );
+  expect(htmlResultado.indexOf("MÉDICO PATÓLOGO")).toBeLessThan(
+    htmlResultado.indexOf("Instituto de Anatomía Patológica<br>U.M.R.P.S.F.X.CH."),
+  );
 });
 
 test("imprime Bethesda y flora seleccionada en citología", () => {

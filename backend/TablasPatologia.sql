@@ -50,6 +50,7 @@ CREATE TABLE dbo.usuarios (
     id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_pat_usuarios PRIMARY KEY,
     email nvarchar(320) NOT NULL,
     nombre nvarchar(200) NOT NULL,
+    cargo nvarchar(200) NOT NULL CONSTRAINT DF_pat_usuarios_cargo DEFAULT N'',
     rol nvarchar(30) NOT NULL,
     password_hash nvarchar(255) NOT NULL,
     created_at datetime2(3) NOT NULL CONSTRAINT DF_pat_usuarios_created DEFAULT SYSUTCDATETIME(),
@@ -57,6 +58,10 @@ CREATE TABLE dbo.usuarios (
     CONSTRAINT UQ_pat_usuarios_email UNIQUE (email),
     CONSTRAINT CK_pat_usuarios_rol CHECK (rol IN (N'Administrador', N'Recepcionista', N'Medico', N'Estadistica'))
 );
+GO
+IF COL_LENGTH(N'dbo.usuarios', N'cargo') IS NULL
+    ALTER TABLE dbo.usuarios ADD cargo nvarchar(200) NOT NULL
+        CONSTRAINT DF_pat_usuarios_cargo DEFAULT N'';
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.usuarios') AND name=N'IX_pat_usuarios_cu')
     CREATE UNIQUE INDEX IX_pat_usuarios_cu ON dbo.usuarios(cu) WHERE cu IS NOT NULL;
@@ -199,9 +204,22 @@ CREATE TABLE dbo.resultados_biopsia (
     hora_llenado time(0) NOT NULL,
     usuario_id int NOT NULL,
     finalizado bit NOT NULL CONSTRAINT DF_pat_biopsia_finalizado DEFAULT 0,
+    finalizado_por_nombre nvarchar(200) NULL,
+    finalizado_por_cargo nvarchar(200) NULL,
+    fecha_finalizacion date NULL,
     CONSTRAINT FK_pat_biopsia_estudio FOREIGN KEY (estudio_codigo) REFERENCES dbo.estudios(codigo),
     CONSTRAINT FK_pat_biopsia_usuario FOREIGN KEY (usuario_id) REFERENCES dbo.usuarios(id)
 );
+GO
+IF COL_LENGTH(N'dbo.resultados_biopsia', N'sugerencias') IS NULL
+    ALTER TABLE dbo.resultados_biopsia ADD sugerencias nvarchar(max) NOT NULL
+        CONSTRAINT DF_pat_biopsia_sugerencias DEFAULT N'';
+IF COL_LENGTH(N'dbo.resultados_biopsia', N'finalizado_por_nombre') IS NULL
+    ALTER TABLE dbo.resultados_biopsia ADD finalizado_por_nombre nvarchar(200) NULL;
+IF COL_LENGTH(N'dbo.resultados_biopsia', N'finalizado_por_cargo') IS NULL
+    ALTER TABLE dbo.resultados_biopsia ADD finalizado_por_cargo nvarchar(200) NULL;
+IF COL_LENGTH(N'dbo.resultados_biopsia', N'fecha_finalizacion') IS NULL
+    ALTER TABLE dbo.resultados_biopsia ADD fecha_finalizacion date NULL;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.resultados_biopsia') AND name=N'IX_pat_biopsia_usuario')
     CREATE INDEX IX_pat_biopsia_usuario ON dbo.resultados_biopsia(usuario_id);
@@ -220,10 +238,20 @@ CREATE TABLE dbo.resultados_citologia (
     hora_llenado time(0) NOT NULL,
     usuario_id int NOT NULL,
     finalizado bit NOT NULL CONSTRAINT DF_pat_citologia_finalizado DEFAULT 0,
+    finalizado_por_nombre nvarchar(200) NULL,
+    finalizado_por_cargo nvarchar(200) NULL,
+    fecha_finalizacion date NULL,
     CONSTRAINT FK_pat_citologia_estudio FOREIGN KEY (estudio_codigo) REFERENCES dbo.estudios(codigo),
     CONSTRAINT FK_pat_citologia_flora FOREIGN KEY (flora_microbiana_id) REFERENCES dbo.tipos_flora(id),
     CONSTRAINT FK_pat_citologia_usuario FOREIGN KEY (usuario_id) REFERENCES dbo.usuarios(id)
 );
+GO
+IF COL_LENGTH(N'dbo.resultados_citologia', N'finalizado_por_nombre') IS NULL
+    ALTER TABLE dbo.resultados_citologia ADD finalizado_por_nombre nvarchar(200) NULL;
+IF COL_LENGTH(N'dbo.resultados_citologia', N'finalizado_por_cargo') IS NULL
+    ALTER TABLE dbo.resultados_citologia ADD finalizado_por_cargo nvarchar(200) NULL;
+IF COL_LENGTH(N'dbo.resultados_citologia', N'fecha_finalizacion') IS NULL
+    ALTER TABLE dbo.resultados_citologia ADD fecha_finalizacion date NULL;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.resultados_citologia') AND name=N'IX_pat_citologia_usuario')
     CREATE INDEX IX_pat_citologia_usuario ON dbo.resultados_citologia(usuario_id);

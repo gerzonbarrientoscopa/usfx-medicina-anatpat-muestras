@@ -54,6 +54,7 @@ class UserPublic(BaseModel):
     id: str
     email: EmailStr
     nombre: str
+    cargo: str = ""
     rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     created_at: Optional[str] = None
     cu: Optional[str] = None
@@ -62,6 +63,7 @@ class UserPublic(BaseModel):
 class UserCreate(BaseModel):
     email: EmailStr
     nombre: str
+    cargo: str = Field(default="", max_length=200)
     password: str = Field(min_length=4)
     rol: Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     cu: Optional[str] = Field(default=None, max_length=128)
@@ -70,6 +72,7 @@ class UserCreate(BaseModel):
 class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
     nombre: Optional[str] = None
+    cargo: Optional[str] = Field(default=None, max_length=200)
     rol: Optional[
         Literal["Administrador", "Recepcionista", "Medico", "Estadistica"]
     ] = None
@@ -257,6 +260,9 @@ class ResultadoBiopsia(ResultadoBiopsiaBase):
     hora_llenado: str
     usuario_id: str
     finalizado: bool = False
+    finalizado_por_nombre: Optional[str] = None
+    finalizado_por_cargo: Optional[str] = None
+    fecha_finalizacion: Optional[str] = None
 
 
 class ResultadoCitologiaBase(BaseModel):
@@ -279,6 +285,9 @@ class ResultadoCitologia(ResultadoCitologiaBase):
     hora_llenado: str
     usuario_id: str
     finalizado: bool = False
+    finalizado_por_nombre: Optional[str] = None
+    finalizado_por_cargo: Optional[str] = None
+    fecha_finalizacion: Optional[str] = None
 
 
 # ----------------------------- DB SQL SERVER 2025 -----------------------------
@@ -432,6 +441,7 @@ def usuario_publico(usuario: dict) -> UserPublic:
         id=str(usuario["id"]),
         email=usuario["email"],
         nombre=usuario["nombre"],
+        cargo=usuario.get("cargo") or "",
         rol=usuario["rol"],
         created_at=usuario.get("created_at"),
         cu=usuario.get("cu"),
@@ -519,7 +529,7 @@ async def obtener_usuario_actual(
         raise HTTPException(status_code=401, detail="Token inválido.") from error
 
     usuario = await sql(
-        "SELECT id,email,nombre,rol,password_hash,created_at,cu "
+        "SELECT id,email,nombre,cargo,rol,password_hash,created_at,cu "
         "FROM dbo.usuarios WHERE id=?",
         (usuario_id,),
         uno=True,
@@ -551,7 +561,7 @@ async def raiz():
 async def iniciar_sesion(datos: LoginRequest, respuesta: Response):
     email = datos.email.lower().strip()
     usuario = await sql(
-        "SELECT id,email,nombre,rol,password_hash,created_at,cu "
+        "SELECT id,email,nombre,cargo,rol,password_hash,created_at,cu "
         "FROM dbo.usuarios WHERE email=?",
         (email,),
         uno=True,
@@ -587,7 +597,7 @@ async def acceso_institucional(
             detail="Acceso institucional inválido.",
         )
     usuario = await sql(
-        "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE cu=?",
+        "SELECT id,email,nombre,cargo,rol,created_at,cu FROM dbo.usuarios WHERE cu=?",
         (cu,),
         uno=True,
     )
@@ -634,7 +644,7 @@ async def listar_usuarios(
 ):
     conteo = await sql("SELECT COUNT_BIG(*) AS total FROM dbo.usuarios", uno=True)
     filas = await sql(
-        "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios "
+        "SELECT id,email,nombre,cargo,rol,created_at,cu FROM dbo.usuarios "
         "ORDER BY created_at DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
         ((pag - 1) * tam, tam),
     )
@@ -668,10 +678,17 @@ async def crear_usuario(
         raise HTTPException(status_code=400, detail="El C.U. ya está registrado.")
 
     creado = await sql(
-        "INSERT INTO dbo.usuarios(email,nombre,rol,password_hash,cu) "
-        "OUTPUT INSERTED.id,INSERTED.email,INSERTED.nombre,INSERTED.rol,"
-        "INSERTED.created_at,INSERTED.cu VALUES(?,?,?,?,?)",
-        (email, usuario.nombre, usuario.rol, hash_password(usuario.password), cu),
+        "INSERT INTO dbo.usuarios(email,nombre,cargo,rol,password_hash,cu) "
+        "OUTPUT INSERTED.id,INSERTED.email,INSERTED.nombre,INSERTED.cargo,"
+        "INSERTED.rol,INSERTED.created_at,INSERTED.cu VALUES(?,?,?,?,?,?)",
+        (
+            email,
+            usuario.nombre,
+            usuario.cargo.strip(),
+            usuario.rol,
+            hash_password(usuario.password),
+            cu,
+        ),
         uno=True,
         escribir=True,
     )
@@ -700,6 +717,9 @@ async def actualizar_usuario(
     if usuario.nombre is not None:
         campos.append("nombre=?")
         valores.append(usuario.nombre)
+    if usuario.cargo is not None:
+        campos.append("cargo=?")
+        valores.append(usuario.cargo.strip())
     if usuario.rol is not None:
         campos.append("rol=?")
         valores.append(usuario.rol)
@@ -727,7 +747,7 @@ async def actualizar_usuario(
     if afectadas == 0:
         raise HTTPException(status_code=404, detail="Usuario no encontrado.")
     actualizado = await sql(
-        "SELECT id,email,nombre,rol,created_at,cu FROM dbo.usuarios WHERE id=?",
+        "SELECT id,email,nombre,cargo,rol,created_at,cu FROM dbo.usuarios WHERE id=?",
         (user_id,),
         uno=True,
     )
@@ -1788,20 +1808,28 @@ async def actualizar_resultado_biopsia(
 @api.put("/resultados/biopsia/{estudio_codigo}/finalizar")
 async def finalizar_resultado_biopsia(
     estudio_codigo: str,
-    _: dict = Depends(requerir_roles("Medico", "Administrador")),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    afectadas = await sql(
-        "UPDATE dbo.resultados_biopsia SET finalizado=1 WHERE estudio_codigo=?",
-        (estudio_codigo,),
+    ahora = datetime.now(timezone.utc)
+    await sql(
+        "UPDATE dbo.resultados_biopsia SET finalizado=1,"
+        "finalizado_por_nombre=?,finalizado_por_cargo=?,fecha_finalizacion=? "
+        "WHERE estudio_codigo=? AND finalizado=0",
+        (
+            actual["nombre"],
+            actual.get("cargo") or "",
+            ahora.strftime("%Y-%m-%d"),
+            estudio_codigo,
+        ),
         escribir=True,
     )
-    if afectadas == 0:
-        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
     actualizado = await sql(
         "SELECT * FROM dbo.resultados_biopsia WHERE estudio_codigo=?",
         (estudio_codigo,),
         uno=True,
     )
+    if not actualizado:
+        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
     return ResultadoBiopsia(**actualizado)
 
 
@@ -1916,20 +1944,28 @@ async def actualizar_resultado_citologia(
 @api.put("/resultados/citologia/{estudio_codigo}/finalizar")
 async def finalizar_resultado_citologia(
     estudio_codigo: str,
-    _: dict = Depends(requerir_roles("Medico", "Administrador")),
+    actual: dict = Depends(requerir_roles("Medico", "Administrador")),
 ):
-    afectadas = await sql(
-        "UPDATE dbo.resultados_citologia SET finalizado=1 WHERE estudio_codigo=?",
-        (estudio_codigo,),
+    ahora = datetime.now(timezone.utc)
+    await sql(
+        "UPDATE dbo.resultados_citologia SET finalizado=1,"
+        "finalizado_por_nombre=?,finalizado_por_cargo=?,fecha_finalizacion=? "
+        "WHERE estudio_codigo=? AND finalizado=0",
+        (
+            actual["nombre"],
+            actual.get("cargo") or "",
+            ahora.strftime("%Y-%m-%d"),
+            estudio_codigo,
+        ),
         escribir=True,
     )
-    if afectadas == 0:
-        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
     actualizado = await sql(
         "SELECT * FROM dbo.resultados_citologia WHERE estudio_codigo=?",
         (estudio_codigo,),
         uno=True,
     )
+    if not actualizado:
+        raise HTTPException(status_code=404, detail="Resultado no encontrado.")
     return ResultadoCitologia(**actualizado)
 
 
